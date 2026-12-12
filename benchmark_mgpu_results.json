@@ -1,0 +1,434 @@
+{
+  "hardware": "8 x 97,887 MiB SM120, driver 580.159.04, CUDA 13.2.86, two Xeon Platinum 8558P sockets, 1.8 TiB RAM",
+  "date": "2026-12-12",
+  "build": "make CUDA_ARCH=sm_120 pi_bs_gpu pi_mgpu",
+  "timing": "Single run per configuration. Through 5B fastest observed across trial settings. trials_ms keys name GPU count, -reserved means six pinned host bytes per digit. Compute includes decimal conversion. Multi-GPU includes pinned reservation and transfer of decimal output to host. Both exclude context startup, verification, printing and teardown.",
+  "memory": "Measured at 10B and up. Linux process VmHWM in bytes and total GPU memory.used (MiB) sampled per device about every second. Sampling can miss transient peaks.",
+  "runs": [
+    {
+      "digits": 25000000,
+      "gpus": 1,
+      "elapsed_ms": 56.564,
+      "trials_ms": {
+        "1": 56.564,
+        "2": 133.104,
+        "4": 178.7,
+        "8": 1773.523
+      },
+      "command": [
+        "./pi_bs_gpu",
+        "25000000",
+        "--benchmark"
+      ],
+      "settings": {},
+      "sha256": "d64b9a266c8b724c7ea77a5029b7474fadb3de4f5b9865b80252ba8d97e0ccae",
+      "verified_digits": 25000000
+    },
+    {
+      "digits": 50000000,
+      "gpus": 1,
+      "elapsed_ms": 109.997,
+      "trials_ms": {
+        "1": 109.997,
+        "2": 245.119,
+        "4": 211.751,
+        "8": 1814.641
+      },
+      "command": [
+        "./pi_bs_gpu",
+        "50000000",
+        "--benchmark"
+      ],
+      "settings": {},
+      "sha256": "977b84536dda752bf3660a951958010805121a2d887c2c10792a891f522039a2",
+      "verified_digits": 50000000
+    },
+    {
+      "digits": 100000000,
+      "gpus": 1,
+      "elapsed_ms": 245.186,
+      "trials_ms": {
+        "1": 245.186,
+        "2": 865.295,
+        "4": 288.145,
+        "8": 1951.007
+      },
+      "command": [
+        "./pi_bs_gpu",
+        "100000000",
+        "--benchmark"
+      ],
+      "settings": {},
+      "sha256": "413258dd0311891fe0ea61ff843dfec5d3ce81155f5ac0a0baea41a03b3d18fe",
+      "verified_digits": 100000000
+    },
+    {
+      "digits": 250000000,
+      "gpus": 1,
+      "elapsed_ms": 486.19,
+      "trials_ms": {
+        "1": 486.19,
+        "2": 837.866,
+        "4": 524.283,
+        "8": 2062.245
+      },
+      "command": [
+        "./pi_bs_gpu",
+        "250000000",
+        "--benchmark"
+      ],
+      "settings": {},
+      "sha256": "d9b4701475800edd6dd253d5982f25a51518a97f9726e90cfbc0cffef285bb9c",
+      "verified_digits": 250000000
+    },
+    {
+      "digits": 500000000,
+      "gpus": 4,
+      "elapsed_ms": 869.271,
+      "trials_ms": {
+        "1": 1023.359,
+        "2": 1606.224,
+        "4": 964.137,
+        "8": 4294.956,
+        "4-reserved": 869.271,
+        "8-reserved": 1125.843
+      },
+      "command": [
+        "./pi_mgpu",
+        "500000000",
+        "--benchmark"
+      ],
+      "settings": {
+        "GPUPI_GPUS": "4",
+        "GPUPI_MGPU_TREE_BLOCKS": "262144",
+        "GPUPI_MGPU_RESERVE": "3000000000"
+      },
+      "sha256": "2a4a5820f829459431391bdacf8f99211af63bcc2df7010dd5f55b43dcc41466",
+      "verified_digits": 500000000
+    },
+    {
+      "digits": 1000000000,
+      "gpus": 4,
+      "elapsed_ms": 1615.076,
+      "trials_ms": {
+        "1": 2160.256,
+        "2": 5670.892,
+        "4": 1863.385,
+        "8": 8789.249,
+        "4-reserved": 1615.076,
+        "8-reserved": 1794.737
+      },
+      "command": [
+        "./pi_mgpu",
+        "1000000000",
+        "--benchmark"
+      ],
+      "settings": {
+        "GPUPI_GPUS": "4",
+        "GPUPI_MGPU_TREE_BLOCKS": "524288",
+        "GPUPI_MGPU_RESERVE": "6000000000"
+      },
+      "sha256": "ef0a513ee398d5dbe1ed6994c222e03a16fcfe91f5de685691953d35961798e5",
+      "verified_digits": 1000000000
+    },
+    {
+      "digits": 2500000000,
+      "gpus": 8,
+      "elapsed_ms": 4879.093,
+      "trials_ms": {
+        "1": 6403.26,
+        "2": 6635.664,
+        "4": 5681.717,
+        "8": 18734.139,
+        "4-reserved": 5014.624,
+        "8-reserved": 4879.093
+      },
+      "command": [
+        "./pi_mgpu",
+        "2500000000",
+        "--benchmark"
+      ],
+      "settings": {
+        "GPUPI_GPUS": "8",
+        "GPUPI_MGPU_TREE_BLOCKS": "1048576",
+        "GPUPI_MGPU_RESERVE": "15000000000"
+      },
+      "sha256": "5753752acbbf07c3414331c3b9121b16dd910e426a5eb014d0b8f31a78da4059",
+      "verified_digits": 2500000000
+    },
+    {
+      "digits": 5000000000,
+      "gpus": 8,
+      "elapsed_ms": 9926.166,
+      "trials_ms": {
+        "1": 13769.895,
+        "2": 16144.221,
+        "4": 11533.751,
+        "8": 12361.425,
+        "4-reserved": 10267.249,
+        "8-reserved": 9926.166
+      },
+      "command": [
+        "./pi_mgpu",
+        "5000000000",
+        "--benchmark"
+      ],
+      "settings": {
+        "GPUPI_GPUS": "8",
+        "GPUPI_MGPU_TREE_BLOCKS": "2097152",
+        "GPUPI_MGPU_RESERVE": "30000000000"
+      },
+      "sha256": "435c9b2f0794ae48141c831500c2aa7f4464e68823916012e7128df27cfe0a72",
+      "verified_digits": 5000000000
+    },
+    {
+      "elapsed_ms": 17142.552,
+      "digits": 10000000000,
+      "gpus": 8,
+      "leaves_s": 6.980901,
+      "binary_split_s": 9.405766,
+      "sqrt_s": 0.627009,
+      "division_s": 5.150216,
+      "decimal_s": 1.959403,
+      "hash_digits": 10000000000,
+      "sha256": "1dabc86199e9f5e065fc2c839ebf77ba1546afaeb25aadbbccd82ffe522f5541",
+      "verified_digits": 10000000000,
+      "process_wall_s": 28.253628004342318,
+      "max_host_hwm_bytes": 54979350528,
+      "sampled_gpu_peak_mib": [
+        46375,
+        71077,
+        71077,
+        71081,
+        44499,
+        41495,
+        70061,
+        57067
+      ],
+      "settings": {
+        "GPUPI_MGPU_SHA256": "1",
+        "GPUPI_MGPU_PROFILE": "1",
+        "GPUPI_MGPU_HASH_DIGITS": "10000000000"
+      },
+      "command": [
+        "./pi_mgpu",
+        "10000000000",
+        "--benchmark"
+      ]
+    },
+    {
+      "elapsed_ms": 58992.964,
+      "digits": 25000000000,
+      "gpus": 8,
+      "leaves_s": 22.064606,
+      "binary_split_s": 39.339775,
+      "sqrt_s": 1.491721,
+      "division_s": 13.11356,
+      "decimal_s": 5.047672,
+      "hash_digits": 25000000000,
+      "sha256": "164af5c396b3b87755a99ab07cd6141f8811401d4ccf33b54001f3124f9b54bb",
+      "verified_digits": 25000000000,
+      "max_host_hwm_bytes": 168555335680,
+      "sampled_gpu_peak_mib": [
+        80191,
+        81355,
+        82207,
+        82375,
+        79789,
+        81007,
+        83533,
+        80779
+      ],
+      "settings": {
+        "GPUPI_MGPU_PROFILE": "1",
+        "GPUPI_MGPU_SHA256": "1"
+      },
+      "profile": [
+        "reserve_launch_s=0.000060",
+        "binary_split leaves=24 terms=1853882368 leaves_s=22.064606",
+        "merge nodes=12 seconds=1.532698",
+        "merge nodes=6 seconds=3.137559",
+        "merge nodes=3 seconds=5.110072",
+        "merge nodes=2 seconds=4.238168",
+        "merge nodes=1 seconds=3.256523",
+        "binary_split_s=39.339775",
+        "sqrt_s=1.491721",
+        "division_s=13.113560",
+        "decimal powers_s=0.363551",
+        "decimal split_s=3.789981",
+        "decimal leaves_s=0.894023",
+        "decimal_s=5.047672",
+        "elapsed_ms=58992.964 digits=25000000000 gpus=8",
+        "fractional_sha256=164af5c396b3b87755a99ab07cd6141f8811401d4ccf33b54001f3124f9b54bb",
+        "pinned hits=576 misses=4 fallback=0 allocated_GB=167.874 allocation_s=21.794252 arena_peak_GB=167.874 arena_live_peak_GB=144.139",
+        "DEC = 31415926535897932384626433832795028841971693993751058209749445923...7454948348780313097598465364560010738898427884034811939913806533"
+      ],
+      "command": [
+        "./pi_mgpu",
+        "25000000000",
+        "--benchmark"
+      ]
+    },
+    {
+      "elapsed_ms": 160301.058,
+      "digits": 50000000000,
+      "gpus": 8,
+      "leaves_s": 53.921512,
+      "binary_split_s": 98.171798,
+      "sqrt_s": 3.881709,
+      "division_s": 45.643656,
+      "decimal_s": 12.603737,
+      "hash_digits": 50000000000,
+      "sha256": "76312744aa02ead5482ed3e65c3969f39657d6b221d5dcb22e5d2bb65d786e49",
+      "verified_digits": 50000000000,
+      "max_host_hwm_bytes": 344274337792,
+      "sampled_gpu_peak_mib": [
+        84697,
+        84777,
+        83167,
+        82513,
+        87787,
+        87639,
+        87733,
+        84189
+      ],
+      "settings": {
+        "GPUPI_MGPU_PROFILE": "1",
+        "GPUPI_MGPU_SHA256": "1"
+      },
+      "profile": [
+        "reserve_launch_s=0.000069",
+        "binary_split leaves=32 terms=3565158400 leaves_s=53.921512",
+        "merge nodes=16 seconds=3.004431",
+        "merge nodes=8 seconds=3.587302",
+        "merge nodes=4 seconds=12.702438",
+        "merge nodes=2 seconds=14.459587",
+        "merge nodes=1 seconds=10.496382",
+        "binary_split_s=98.171798",
+        "sqrt_s=3.881709",
+        "division_s=45.643656",
+        "decimal powers_s=0.732896",
+        "decimal split_s=10.176936",
+        "decimal leaves_s=1.693730",
+        "decimal_s=12.603737",
+        "elapsed_ms=160301.058 digits=50000000000 gpus=8",
+        "fractional_sha256=76312744aa02ead5482ed3e65c3969f39657d6b221d5dcb22e5d2bb65d786e49",
+        "pinned hits=977 misses=1 fallback=0 allocated_GB=343.597 allocation_s=42.935159 arena_peak_GB=343.597 arena_live_peak_GB=249.767",
+        "DEC = 31415926535897932384626433832795028841971693993751058209749445923...8004995315077565995594003447556105376673919985133987127510930042"
+      ],
+      "command": [
+        "./pi_mgpu",
+        "50000000000",
+        "--benchmark"
+      ]
+    },
+    {
+      "elapsed_ms": 512309.764,
+      "digits": 100000000000,
+      "gpus": 8,
+      "leaves_s": 114.12914,
+      "binary_split_s": 346.9372,
+      "sqrt_s": 8.16964,
+      "division_s": 124.242875,
+      "decimal_s": 32.959864,
+      "hash_digits": 100000000000,
+      "sha256": "78d8a7b1d47170bd95749cc4f4a5f1d047cda93d021fb7790c290433b869fe3a",
+      "verified_digits": 100000000000,
+      "process_wall_s": 597.0248169396073,
+      "max_host_hwm_bytes": 687872405504,
+      "sampled_gpu_peak_mib": [
+        87415,
+        83029,
+        85979,
+        87417,
+        85505,
+        86021,
+        85461,
+        83819
+      ],
+      "settings": {
+        "GPUPI_MGPU_SERIAL_PRODUCTS": "1",
+        "GPUPI_MGPU_SHA256": "1",
+        "GPUPI_MGPU_PROFILE": "1",
+        "GPUPI_MGPU_HASH_DIGITS": "100000000000"
+      },
+      "command": [
+        "./pi_mgpu",
+        "100000000000",
+        "--benchmark"
+      ]
+    }
+  ],
+  "tuning": {
+    "pageable": {
+      "elapsed_ms": 31209.165,
+      "digits": 10000000000,
+      "gpus": 8,
+      "leaves_s": 5.598063,
+      "binary_split_s": 12.89047,
+      "sqrt_s": 2.267291,
+      "division_s": 10.503904,
+      "decimal_s": 5.511031,
+      "hash_digits": 10000000000,
+      "sha256": "1dabc86199e9f5e065fc2c839ebf77ba1546afaeb25aadbbccd82ffe522f5541",
+      "verified_digits": 10000000000,
+      "process_wall_s": 40.05551392771304,
+      "max_host_hwm_bytes": 53484556288,
+      "sampled_gpu_peak_mib": [
+        41393,
+        70975,
+        57067,
+        69959,
+        70979,
+        46271,
+        44397,
+        70975
+      ],
+      "settings": {
+        "GPUPI_MGPU_PINNED": "0",
+        "GPUPI_MGPU_SHA256": "1",
+        "GPUPI_MGPU_PROFILE": "1",
+        "GPUPI_MGPU_HASH_DIGITS": "10000000000"
+      }
+    },
+    "initial_tree_size_trials": {
+      "description": "10B, before offset precision trimming. Full hash checked for 2^23. Preview only for 2^22.",
+      "blocks_8388608": [
+        "reserve_launch_s=0.000064",
+        "binary_split leaves=5 terms=713031680 leaves_s=6.816192",
+        "merge nodes=3 seconds=1.034328",
+        "merge nodes=2 seconds=1.242341",
+        "merge nodes=1 seconds=0.837304",
+        "binary_split_s=9.930292",
+        "sqrt_s=0.552077",
+        "division_s=4.813648",
+        "decimal powers_s=0.171874",
+        "decimal split_s=1.329028",
+        "decimal leaves_s=0.379722",
+        "decimal_s=1.880715",
+        "elapsed_ms=17176.955 digits=10000000000 gpus=8",
+        "pinned hits=296 misses=3 fallback=0 allocated_GB=59.667 allocation_s=7.184401 arena_peak_GB=59.667 arena_live_peak_GB=50.615"
+      ],
+      "blocks_4194304": [
+        "reserve_launch_s=0.000062",
+        "binary_split leaves=10 terms=713031680 leaves_s=8.670671",
+        "merge nodes=5 seconds=0.652363",
+        "merge nodes=3 seconds=1.609907",
+        "merge nodes=2 seconds=0.936903",
+        "merge nodes=1 seconds=0.903668",
+        "binary_split_s=12.773840",
+        "sqrt_s=0.515236",
+        "division_s=5.135801",
+        "decimal powers_s=0.171752",
+        "decimal split_s=1.299139",
+        "decimal leaves_s=0.383107",
+        "decimal_s=1.880768",
+        "elapsed_ms=20305.797 digits=10000000000 gpus=8",
+        "pinned hits=334 misses=4 fallback=0 allocated_GB=62.983 allocation_s=8.404703 arena_peak_GB=62.983 arena_live_peak_GB=50.615",
+        "DEC = 31415926535897932384626433832795028841971693993751058209749445923...7719960511914494039945818580686529237500809231062441314758821220"
+      ]
+    }
+  },
+  "source_sizes": "https://www.numberworld.org/y-cruncher/#Benchmarks",
+  "verification": "Through 5B separate full output runs with the winning configurations. Below 1B compared against prefixes of the verified 1B output. From 10B through 100B full fractional SHA-256 after timing in the same process."
+}
