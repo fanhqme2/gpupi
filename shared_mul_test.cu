@@ -127,5 +127,10 @@ int main() {
     batch_mp_limit_large_products(ctx, 192u << 10);
     run(ctx, 3, 11210, 21413, 12227, false, false);
     run(ctx, 3, 11210, 21413, 12227, true, true);
+    // 8192-limb tiles with room for a cached spectrum and carry scratch.
+    // Include a final short tile that switches back to cyclic convolution.
+    batch_mp_limit_large_products(ctx, 400u << 10);
+    run(ctx, 3, 18001, 27234, 24579, false, false);
+    run(ctx, 3, 24000, 33555, 27777, true, true);
     batch_mp_destroy(ctx); puts("All shared multiplication checks passed");
 }

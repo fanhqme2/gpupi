@@ -8,7 +8,20 @@ struct NTTPrecomputedTables{
     uint3 * roots_table_lv1; // size: 65536
     uint3 * roots_table_lv2; // size: 65536
     uint3 * inv2n_table; // size: 33
-    uint3 * expanded = nullptr; // optional: 2^kRootTableBits entries
+    uint3 *expanded = nullptr; // optional: 2^kRootTableBits entries
+    // Optional second set of roots, packed in one allocation.
+    static constexpr size_t crt_entries = 1024 + 65536 + 27 + (1u << kRootTableBits);
+    uint3 *crt = nullptr;
+    bool finish256 = false;
+    NTTPrecomputedTables crt_tables() const {
+        NTTPrecomputedTables t{};
+        t.finish256 = finish256;
+        t.roots_table_lv1 = crt;
+        t.roots_table_lv2 = crt + 1024;
+        t.inv2n_table = crt + 1024 + 65536;
+        t.expanded = t.inv2n_table + 27;
+        return t;
+    }
     const uint3 *local_roots() const { return expanded ? expanded : roots_table_lv2; }
     uint32_t local_mask() const { return expanded ? (1u << kRootTableBits) - 1 : 65535; }
 };
@@ -28,8 +41,8 @@ void init_ntt_precomputed_tables(NTTPrecomputedTables * tables);
 // Product length is supported through 2^31 limbs (tested with maximal limbs).
 // The modulus p = 2^96 - 2^32 + 1 exceeds every exact coefficient:
 // c_i <= min(L_a, L_b) * (2^32 - 1)^2 < 2^94 for L_a + L_b <= 2^31.
-// Thus 32-bit chunks remain exact at this size; smaller chunks / CRT are not
-// required. Bit counts and byte offsets must nevertheless use 64-bit types.
+// For lengths through 2^26 the optional three-prime path also covers every
+// coefficient. See ntt_crt.cuh for its bound.
 void batch_mul_ntt(
     uint32_t * A,
     uint32_t * B,
@@ -64,3 +77,8 @@ size_t batch_ntt_merge_workspace(BatchMPArray po, BatchMPArray qo, BatchMPArray 
 void batch_ntt_merge(BatchMPArray p, BatchMPArray q, BatchMPArray r, BatchMPArray shifted,
     BatchMPArray po, BatchMPArray qo, BatchMPArray ro, uint32_t *workspace, size_t bytes,
     NTTPrecomputedTables tables);
+
+// Reuse x's spectrum across consecutive full-size overlap-add products.
+// The caller reserves the shared-pair workspace for two tile-sized inputs.
+void batch_mul_ntt_tile(uint32_t *x, uint32_t nx, uint32_t *y, uint32_t ny,
+    uint32_t *out, uint32_t tile, bool first, uint32_t *workspace, NTTPrecomputedTables tables);

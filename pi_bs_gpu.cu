@@ -919,7 +919,7 @@ cudaError_t binary_split_batched(BatchMPContext * context, int N, BatchMPArray &
         R_prod_1.stride = R.length + Q.length;
 
         const uint32_t shift_amount = 15u * ((n / n1) + ((n / n1) >> 4));
-        if (N >= (1 << 22) && n1 <= (uint32_t)N / 512 && n1 >= 4) {
+        if (N >= (1 << 20) && n1 <= (uint32_t)N / (kLargeBlockTerms / 17) && n1 >= 4) {
             auto shifted = R_prod_1;
             shifted.length = shifted.stride = R.length + shift_amount / 32;
             R_next.batch_size = Q_next.batch_size;
@@ -1061,7 +1061,7 @@ cudaError_t binary_split_batched(BatchMPContext * context, int N, BatchMPArray &
         // At this tree depth a shorter P product can reuse the first half
         // of the transform for its larger sibling. Amortize the division
         // over the upper levels of large trees.
-        if (N >= (1 << 22) && extra_common_limit >= kLargeBlockTerms &&
+        if (N >= (1 << 20) && extra_common_limit >= kLargeBlockTerms &&
             n1 == (uint32_t)N / (kLargeBlockTerms / 34)) {
             err = profile_stage("exactdiv", "block_factor", n1, R.batch_size,
                 R.length, kLargeBlockTerms, false, profiler, [&]() {
@@ -1782,47 +1782,24 @@ __global__ void pell_double_square(const uint32_t *pp, uint32_t *out, uint32_t l
 }
 
 cudaError_t sqrt_10005(BatchMPContext * context, uint64_t target_digits, BatchMPArray & P, BatchMPArray & Q, StageProfiler * profiler = nullptr) {
-    cudaError_t workspace_err = batch_mp_ensure_workspace(context, 6442450944ull >> 2);
-    if (workspace_err != cudaSuccess) return workspace_err;
-    /*
-    p_15 = mpz(4001)
-    q_15 = mpz(40)
-    valid_terms = 7.5
-
-    while valid_terms < target_digits:
-        valid_terms *= 2
-        p_15, q_15 = (
-            2 * p_15 * p_15 - 1,
-            p_15 * q_15 * 2,
-        )
-    */
-    double log_p_15 = log(4001.0);
-    double log_q_15 = log(40.0);
-    double valid_digits = 7.5;
-    size_t total_work_memory = 0;
-    size_t P_memory = 0, Q_memory = 0;
-    if (valid_digits < target_digits){
-        total_work_memory += 4;
-        total_work_memory += 4;
-    }else{
-        P_memory = 4;
-        Q_memory = 4;
+    // For u = 4001 + 40 sqrt(10005), write u^e = P + Q sqrt(10005).
+    // Its conjugate is u^-e, hence P/Q - sqrt(10005) = u^-e / Q
+    // < 201 * 8000^(-2e). Choose e to give 7.8 digits per power
+    // with guard digits. Round only the small seed, not e to a power of two.
+    uint64_t seed = ((target_digits + 4) * 10 + 77) / 78;
+    unsigned levels = 0;
+    while (seed > 256) {
+        seed = (seed + 1) / 2;
+        ++levels;
     }
-    while (valid_digits < target_digits){
-        double old_log_p_15 = log_p_15;
-        double old_log_q_15 = log_q_15;
-        log_p_15 = old_log_p_15 * 2 + log1p(10005.0 * exp(2 * old_log_q_15 - 2 * old_log_p_15));
-        log_q_15 = old_log_p_15 + old_log_q_15 + log(2.0);
-        valid_digits *= 2;
-        if (valid_digits < target_digits){
-            total_work_memory += (ceil(log_p_15 / log(2.0) / 32) * 4 + 8) * 3;
-            total_work_memory += (ceil(log_q_15 / log(2.0) / 32) * 4 + 8) * 1;
-        }else{
-            total_work_memory += (ceil(log_p_15 / log(2.0) / 32) * 4 + 8) * 2;
-            P_memory = ceil(log_p_15 / log(2.0) / 32) * 4 + 8;
-            Q_memory = ceil(log_q_15 / log(2.0) / 32) * 4 + 8;
-        }
-    }
+    const uint64_t exponent = seed << levels;
+    // u < 2^13. The extra limbs cover rounding both factors up and
+    // the possible carry word in a doubling. Reuse the same product buffer
+    // for PQ and P^2 since Q is dead after PQ and P after its square.
+    const size_t capacity = (13 * exponent + 31) / 32 + 3;
+    const size_t P_memory = capacity * sizeof(uint32_t);
+    const size_t Q_memory = P_memory;
+    const size_t total_work_memory = levels ? P_memory : 0;
     uint32_t * d_P = nullptr;
     uint32_t * d_Q = nullptr;
     uint32_t * d_work = nullptr;
@@ -1848,82 +1825,66 @@ cudaError_t sqrt_10005(BatchMPContext * context, uint64_t target_digits, BatchMP
         err = pi_memory::allocate(&d_work, total_work_memory);
         CHECK_AND_RETURN(err, release_all());
     }
-    uint32_t * cur_work_memory = d_work;
-    uint32_t * cur_P, * cur_Q;
-    valid_digits = 7.5;
-    if (valid_digits < target_digits){
-        cur_P = cur_work_memory;
-        cur_work_memory += 1;
-        cur_Q = cur_work_memory;
-        cur_work_memory += 1;
-    }else{
-        cur_P = d_P;
-        cur_Q = d_Q;
+    mpz_t p, q, tmp;
+    mpz_inits(p, q, tmp, nullptr);
+    mpz_set_ui(p, 1);
+    for (uint64_t j = 0; j < seed; ++j) {
+        mpz_mul_ui(tmp, p, 4001);
+        mpz_addmul_ui(tmp, q, 40 * 10005);
+        mpz_mul_ui(q, q, 4001);
+        mpz_addmul_ui(q, p, 40);
+        mpz_swap(p, tmp);
     }
-    uint32_t p_15_init[1] = {4001};
-    uint32_t q_15_init[1] = {40};
-    err = cudaMemcpy(cur_P, p_15_init, sizeof(p_15_init), cudaMemcpyHostToDevice);
+    const uint32_t seed_words = (13 * seed + 31) / 32;
+    P = {d_P, seed_words, 1, seed_words};
+    Q = {d_Q, seed_words, 1, seed_words};
+    err = store_mpz_to_device(p, P);
+    if (err == cudaSuccess) err = store_mpz_to_device(q, Q);
+    mpz_clears(p, q, tmp, nullptr);
     CHECK_AND_RETURN(err, release_all());
-    err = cudaMemcpy(cur_Q, q_15_init, sizeof(q_15_init), cudaMemcpyHostToDevice);
-    CHECK_AND_RETURN(err, release_all());
-    P = {.data = cur_P, .length = 1, .batch_size = 1, .stride = 1};
-    Q = {.data = cur_Q, .length = 1, .batch_size = 1, .stride = 1};
-    while (valid_digits < target_digits){
-        valid_digits *= 2;
-        const uint64_t stage_digits = (uint64_t)valid_digits;
+    for (unsigned level = 1; level <= levels; ++level) {
+        const uint64_t stage_digits = (seed << level) * 78 / 10;
         BatchMPArray next_PQ = {
-            .data = cur_work_memory,
+            .data = d_work,
             .length = P.length + Q.length,
             .batch_size = 1,
             .stride = P.length + Q.length
         };
-        cur_work_memory += P.length + Q.length;
+
         err = profile_mul(context, P, Q, next_PQ, "P*Q", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
         err = profile_compact(context, next_PQ, "P*Q", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
         
         BatchMPArray next_Q = {
-            .data = nullptr,
+            .data = d_Q,
             .length = next_PQ.length + 1,
             .batch_size = 1,
             .stride = next_PQ.length + 1
         };
-        if (valid_digits < target_digits){
-            next_Q.data = cur_work_memory;
-            cur_work_memory += next_Q.length;
-        }else{
-            next_Q.data = d_Q;
-        }
         err = profile_shift_bits(context, next_PQ, next_Q, 1, "2*P*Q", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
         err = profile_compact(context, next_Q, "Q", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
 
         BatchMPArray next_PP = {
-            .data = cur_work_memory,
+            .data = d_work,
             .length = P.length * 2,
             .batch_size = 1,
             .stride = P.length * 2
         };
-        cur_work_memory += next_PP.length;
+
         err = profile_mul(context, P, P, next_PP, "P*P", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
         err = profile_compact(context, next_PP, "P*P", stage_digits, profiler);
         CHECK_AND_RETURN(err, release_all());
 
         BatchMPArray next_P = {
-            .data = nullptr,
+            .data = d_P,
             .length = next_PP.length + 1,
             .batch_size = 1,
             .stride = next_PP.length + 1
         };
-        if (valid_digits < target_digits){
-            next_P.data = cur_work_memory;
-            cur_work_memory += next_P.length;
-        }else{
-            next_P.data = d_P;
-        }
         err = profile_stage("shift", "2*P*P-1", stage_digits, 1, next_PP.length, 0,
             false, profiler, [&]() {
                 pell_double_square<<<min((size_t)65536, ((size_t)next_PP.length + 256) / 256), 256>>>(
@@ -1937,7 +1898,7 @@ cudaError_t sqrt_10005(BatchMPContext * context, uint64_t target_digits, BatchMP
         P = next_P;
         Q = next_Q;
     }
-    pi_memory::release(d_work);
+    if (d_work) pi_memory::release(d_work);
     return cudaSuccess;
 }
 
@@ -2640,8 +2601,10 @@ int main_fractional(int argc, char ** argv){
 
     if (target_digits > 1000000000ull) {
         size_t free_bytes, total_bytes;
-        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess && total_bytes <= (40ull << 30))
-            batch_mp_limit_large_products(context, 6ull << 30);
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess && total_bytes <= (40ull << 30)) {
+            // Fit a 2^28-point pair plus its aligned carry summaries.
+            batch_mp_limit_large_products(context, 6209ull << 20);
+        }
     }
 
     BatchMPArray P{};

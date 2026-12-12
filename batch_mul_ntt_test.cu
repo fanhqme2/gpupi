@@ -535,6 +535,7 @@ int main(int argc, char **argv) {
     tables.roots_table_lv1 = d_lv1;
     tables.roots_table_lv2 = d_lv2;
     tables.inv2n_table = d_inv;
+    CUDA_CHECK(cudaMalloc(&tables.crt, NTTPrecomputedTables::crt_entries * sizeof(uint3)));
     init_ntt_precomputed_tables(&tables);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
@@ -621,6 +622,7 @@ done:
     CUDA_CHECK(cudaFree(d_lv1));
     CUDA_CHECK(cudaFree(d_lv2));
     CUDA_CHECK(cudaFree(d_inv));
+    CUDA_CHECK(cudaFree(tables.crt));
 
     printf("=== Summary ===\n");
     printf("All correctness tests: %s\n", all_passed ? "PASSED" : "FAILED");

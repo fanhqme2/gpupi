@@ -44,6 +44,13 @@ cudaError_t allocate_ntt_tables(BatchMPContext *ctx) {
         return err;
     }
 
+    err = pi_memory::allocate(&ctx->ntt_tables.crt,
+        NTTPrecomputedTables::crt_entries * sizeof(uint3));
+    if (err == cudaErrorMemoryAllocation) {
+        ctx->ntt_tables.crt = nullptr;
+        cudaGetLastError();
+    } else if (err != cudaSuccess) return err;
+
     init_ntt_precomputed_tables(&ctx->ntt_tables);
 
     err = cudaGetLastError();
@@ -89,6 +96,7 @@ void release_context_buffers(BatchMPContext *ctx) {
         pi_memory::release(ctx->ntt_tables.roots_table_lv2);
         ctx->ntt_tables.roots_table_lv2 = nullptr;
     }
+    if (ctx->ntt_tables.crt) pi_memory::release(ctx->ntt_tables.crt);
     if (ctx->ntt_tables.expanded) pi_memory::release(ctx->ntt_tables.expanded);
     if (ctx->ntt_tables.inv2n_table != nullptr) {
         pi_memory::release(ctx->ntt_tables.inv2n_table);
@@ -189,6 +197,18 @@ static cudaError_t tiled_mul(BatchMPContext *ctx, BatchMPArray a,
     while (tile < (1u << 29) &&
            batch_mul_ntt_workspace_size(1, 2 * tile, 2 * tile) <= ctx->multiplication_budget)
         tile *= 2;
+    // The shorter input forms the outer loop so each cached transform
+    // can be used by as many products as possible.
+    if (a.length > b.length) std::swap(a, b);
+    const size_t pair_bytes = batch_mul_ntt_shared_b_workspace_size(1, tile, tile, tile);
+    const bool reuse = tile >= 8192 && b.length > tile && pair_bytes &&
+        pair_bytes <= ctx->multiplication_budget &&
+        batch_add_simple_workspace_size(1, out.length, 2 * tile, out.length) <=
+            pair_bytes - 2ull * tile * sizeof(uint3);
+    if (reuse) {
+        cudaError_t err = ensure_workspace(ctx, pair_bytes);
+        if (err != cudaSuccess) return err;
+    }
     auto temporary = batch_mp_array_create(1, 2 * tile);
     if (!temporary.data) return cudaErrorMemoryAllocation;
     cudaError_t err = cudaSuccess;
@@ -202,11 +222,18 @@ static cudaError_t tiled_mul(BatchMPContext *ctx, BatchMPArray a,
                 const uint32_t nb = std::min(tile, b.length - j);
                 BatchMPArray y{b.data + (size_t)row * b.stride + j, nb, 1, nb};
                 temporary.length = na + nb;
-                // The linear transform for a tile pair fits the budget, even
-                // when the parent selected tiling because of its batch size.
-                err = batch_mp_mul(ctx, x, y, temporary);
+                // Use the cache only for linear convolutions of length
+                // 2*tile. A shorter or wrapped last product can overwrite it.
+                if (reuse && na + nb > tile + tile / 4) {
+                    batch_mul_ntt_tile(x.data, na, y.data, nb, temporary.data,
+                        tile, j == 0, ctx->workspace, ctx->ntt_tables);
+                    err = cudaGetLastError();
+                } else {
+                    err = batch_mp_mul(ctx, x, y, temporary);
+                }
                 if (err == cudaSuccess) {
-                    uint32_t length = out.length - i - j;
+                    // The accumulated product only includes a[0..i+na).
+                    uint32_t length = na + (b.length - j);
                     BatchMPArray sum{dest + i + j, length, 1, length};
                     err = batch_mp_add(ctx, sum, temporary, sum);
                 }

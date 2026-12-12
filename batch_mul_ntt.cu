@@ -18,6 +18,8 @@ const uint32_t arr_inv2_1 = 0xffffffff;
 const uint32_t arr_inv2_2 = 0x7fffffff;
 
 #include "ntt_mod96.cuh"
+#include "ntt_crt.cuh"
+#include <type_traits>
 
 __device__ uint32_t bitrev16(uint32_t idx){
     return __brev(idx) >> 16;
@@ -61,26 +63,33 @@ __global__ void fill_in_power_table_bitrev16(uint3 * table, int n, uint3 root){
     }
 }
 
-__global__ void expand_roots(uint3 *expanded, const uint3 *lo, const uint3 *hi) {
-    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    expanded[i] = mul_mod(lo[i & 65535], hi[i >> 16]);
+struct Wide {
+    static __device__ __forceinline__ uint3 add(uint3 x, uint3 y) { return add_mod(x,y); }
+    static __device__ __forceinline__ uint3 sub(uint3 x, uint3 y) { return sub_mod(x,y); }
+    static __device__ __forceinline__ uint3 mul(uint3 x, uint3 y) { return mul_mod(x,y); }
+    static __device__ __forceinline__ uint3 input(unsigned x) { return make_uint3(x,0,0); }
+    static __device__ __forceinline__ uint3 one() { return input(1); }
+    static __device__ __forceinline__ uint3 output(uint3 x) { return x; }
+};
+
+static bool use_crt(NTTPrecomputedTables t, size_t length) {
+    return t.crt && length <= (1u << 26) && !std::getenv("GPUPI_NO_CRT");
 }
 
+template<class F>
+__global__ void expand_roots(uint3 *expanded, const uint3 *lo, const uint3 *hi) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    expanded[i] = F::mul(lo[i & 65535], hi[i >> 16]);
+}
+
+template<class F>
 __device__ __forceinline__ uint3 lookup_root(uint32_t idx, const uint3 *hi,
     const uint3 *lo, uint32_t mask) {
     const uint3 w = lo[idx & mask];
-    return idx <= mask ? w : mul_mod(w, hi[(idx & ~mask) >> 16]);
+    return idx <= mask ? w : F::mul(w, hi[(idx & ~mask) >> 16]);
 }
 
-void init_ntt_precomputed_tables(NTTPrecomputedTables * tables){
-    fill_in_power_table_bitrev16<<<1, 1024>>>(tables->roots_table_lv1, 65536, make_uint3(arr_root0, arr_root1, arr_root2));
-    fill_in_power_table_bitrev16<<<1, 1024>>>(tables->roots_table_lv2, 65536, make_uint3(arr_root65536_0, arr_root65536_1, arr_root65536_2));
-    fill_in_power_table_linear<<<1, 1>>>(tables->inv2n_table, 33, make_uint3(arr_inv2_0, arr_inv2_1, arr_inv2_2));
-    if (tables->expanded)
-        expand_roots<<<(1u << kRootTableBits) / 256, 256>>>(
-            tables->expanded, tables->roots_table_lv2, tables->roots_table_lv1);
-}
-
+template<class F>
 __global__ void fft_level_forward(uint3 * parts, int k, int i, const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2, size_t N){
     uint32_t step = 1 << (k - 1 - i);
     uint32_t seq_len = 1 << i;
@@ -90,20 +99,21 @@ __global__ void fft_level_forward(uint3 * parts, int k, int i, const uint3 * __r
         uint32_t step_id = j & (step - 1);
         //uint32_t bitrev_seq_id = __brev((uint32_t)seq_id * 2);
         uint32_t bitrev_seq_id = (uint32_t)seq_id * 2;
-        uint3 twiddle_factor = mul_mod(
+        uint3 twiddle_factor = F::mul(
             roots_table_lv1[bitrev_seq_id >> 16],
             roots_table_lv2[bitrev_seq_id & 0xffff]
         );
         uint3 u = parts[offset +        step_id];
         uint3 v = parts[offset + step + step_id];
-        uint3 w = mul_mod(v, twiddle_factor);
-        v = sub_mod(u, w);
-        u = add_mod(u, w);
+        uint3 w = F::mul(v, twiddle_factor);
+        v = F::sub(u, w);
+        u = F::add(u, w);
         parts[offset +        step_id] = u;
         parts[offset + step + step_id] = v;
     }
 }
 
+template<class F>
 __global__ void fft_level_forward_radix16(
     uint3 *parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -126,19 +136,19 @@ __global__ void fft_level_forward_radix16(
         uint32_t bitrev_seq_id22 = (uint32_t)(seq_id * 4 + 2) * 2;
         uint32_t bitrev_seq_id23 = (uint32_t)(seq_id * 4 + 3) * 2;
 
-        uint3 w0 = mul_mod(roots_table_lv1[bitrev_seq_id0 >> 16], roots_table_lv2[bitrev_seq_id0 & 0xffff]);
-        uint3 w10 = mul_mod(roots_table_lv1[bitrev_seq_id10 >> 16], roots_table_lv2[bitrev_seq_id10 & 0xffff]);
-        uint3 w11 = mul_mod(roots_table_lv1[bitrev_seq_id11 >> 16], roots_table_lv2[bitrev_seq_id11 & 0xffff]);
-        uint3 w20 = mul_mod(roots_table_lv1[bitrev_seq_id20 >> 16], roots_table_lv2[bitrev_seq_id20 & 0xffff]);
-        uint3 w21 = mul_mod(roots_table_lv1[bitrev_seq_id21 >> 16], roots_table_lv2[bitrev_seq_id21 & 0xffff]);
-        uint3 w22 = mul_mod(roots_table_lv1[bitrev_seq_id22 >> 16], roots_table_lv2[bitrev_seq_id22 & 0xffff]);
-        uint3 w23 = mul_mod(roots_table_lv1[bitrev_seq_id23 >> 16], roots_table_lv2[bitrev_seq_id23 & 0xffff]);
+        uint3 w0 = F::mul(roots_table_lv1[bitrev_seq_id0 >> 16], roots_table_lv2[bitrev_seq_id0 & 0xffff]);
+        uint3 w10 = F::mul(roots_table_lv1[bitrev_seq_id10 >> 16], roots_table_lv2[bitrev_seq_id10 & 0xffff]);
+        uint3 w11 = F::mul(roots_table_lv1[bitrev_seq_id11 >> 16], roots_table_lv2[bitrev_seq_id11 & 0xffff]);
+        uint3 w20 = F::mul(roots_table_lv1[bitrev_seq_id20 >> 16], roots_table_lv2[bitrev_seq_id20 & 0xffff]);
+        uint3 w21 = F::mul(roots_table_lv1[bitrev_seq_id21 >> 16], roots_table_lv2[bitrev_seq_id21 & 0xffff]);
+        uint3 w22 = F::mul(roots_table_lv1[bitrev_seq_id22 >> 16], roots_table_lv2[bitrev_seq_id22 & 0xffff]);
+        uint3 w23 = F::mul(roots_table_lv1[bitrev_seq_id23 >> 16], roots_table_lv2[bitrev_seq_id23 & 0xffff]);
 
         uint3 w3[8];
         #pragma unroll
         for (int g = 0; g < 8; g++){
             uint32_t bitrev_seq_id3 = (uint32_t)(seq_id * 8 + g) * 2;
-            w3[g] = mul_mod(roots_table_lv1[bitrev_seq_id3 >> 16], roots_table_lv2[bitrev_seq_id3 & 0xffff]);
+            w3[g] = F::mul(roots_table_lv1[bitrev_seq_id3 >> 16], roots_table_lv2[bitrev_seq_id3 & 0xffff]);
         }
 
         size_t base = offset + step_id;
@@ -153,9 +163,9 @@ __global__ void fft_level_forward_radix16(
         uint3 a[16];
         #pragma unroll
         for (int t = 0; t < 8; t++){
-            uint3 wx = mul_mod(x[t + 8], w0);
-            a[t] = add_mod(x[t], wx);
-            a[t + 8] = sub_mod(x[t], wx);
+            uint3 wx = F::mul(x[t + 8], w0);
+            a[t] = F::add(x[t], wx);
+            a[t + 8] = F::sub(x[t], wx);
         }
 
         // stage i+1
@@ -166,9 +176,9 @@ __global__ void fft_level_forward_radix16(
             #pragma unroll
             for (int t = 0; t < 4; t++){
                 int idx = g * 8 + t;
-                uint3 wa = mul_mod(a[idx + 4], w);
-                b[idx] = add_mod(a[idx], wa);
-                b[idx + 4] = sub_mod(a[idx], wa);
+                uint3 wa = F::mul(a[idx + 4], w);
+                b[idx] = F::add(a[idx], wa);
+                b[idx + 4] = F::sub(a[idx], wa);
             }
         }
 
@@ -180,9 +190,9 @@ __global__ void fft_level_forward_radix16(
             #pragma unroll
             for (int t = 0; t < 2; t++){
                 int idx = g * 4 + t;
-                uint3 wb = mul_mod(b[idx + 2], w);
-                c[idx] = add_mod(b[idx], wb);
-                c[idx + 2] = sub_mod(b[idx], wb);
+                uint3 wb = F::mul(b[idx + 2], w);
+                c[idx] = F::add(b[idx], wb);
+                c[idx + 2] = F::sub(b[idx], wb);
             }
         }
 
@@ -190,13 +200,14 @@ __global__ void fft_level_forward_radix16(
         #pragma unroll
         for (int g = 0; g < 8; g++){
             int idx = g * 2;
-            uint3 wc = mul_mod(c[idx + 1], w3[g]);
-            parts[base + (size_t)step * idx] = add_mod(c[idx], wc);
-            parts[base + (size_t)step * (idx + 1)] = sub_mod(c[idx], wc);
+            uint3 wc = F::mul(c[idx + 1], w3[g]);
+            parts[base + (size_t)step * idx] = F::add(c[idx], wc);
+            parts[base + (size_t)step * (idx + 1)] = F::sub(c[idx], wc);
         }
     }
 }
 
+template<class F>
 __global__ void fft_level_forward_radix16_initial(
     uint32_t * A, uint32_t * B, uint3 * parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -211,7 +222,7 @@ __global__ void fft_level_forward_radix16_initial(
         size_t offset = group << (k - i);
         uint32_t step_id = (uint32_t)(j & (step - 1));
 
-        uint3 w0 = make_uint3(1, 0, 0);
+        uint3 w0 = F::one();
         uint3 w10 = w0;
         uint3 w11 = roots_table_lv2[2];
         uint3 w20 = w0;
@@ -237,11 +248,11 @@ __global__ void fft_level_forward_radix16_initial(
             if (group < N_half){
                 size_t offset_input = group * stride_A;
                 uint32_t idx = step_id + (size_t)step * t;
-                x[t] = make_uint3(idx < L_a ? A[offset_input + idx] : 0, 0, 0);
+                x[t] = F::input(idx < L_a ? A[offset_input + idx] : 0);
             }else{
                 size_t offset_input = (group - N_half) * stride_B;
                 uint32_t idx = step_id + (size_t)step * t;
-                x[t] = make_uint3(idx < L_b ? B[offset_input + idx] : 0, 0, 0);
+                x[t] = F::input(idx < L_b ? B[offset_input + idx] : 0);
             }
         }
 
@@ -249,9 +260,9 @@ __global__ void fft_level_forward_radix16_initial(
         uint3 a[16];
         #pragma unroll
         for (int t = 0; t < 8; t++){
-            uint3 wx = mul_mod(x[t + 8], w0);
-            a[t] = add_mod(x[t], wx);
-            a[t + 8] = sub_mod(x[t], wx);
+            uint3 wx = F::mul(x[t + 8], w0);
+            a[t] = F::add(x[t], wx);
+            a[t + 8] = F::sub(x[t], wx);
         }
 
         // stage i+1
@@ -262,9 +273,9 @@ __global__ void fft_level_forward_radix16_initial(
             #pragma unroll
             for (int t = 0; t < 4; t++){
                 int idx = g * 8 + t;
-                uint3 wa = mul_mod(a[idx + 4], w);
-                b[idx] = add_mod(a[idx], wa);
-                b[idx + 4] = sub_mod(a[idx], wa);
+                uint3 wa = F::mul(a[idx + 4], w);
+                b[idx] = F::add(a[idx], wa);
+                b[idx + 4] = F::sub(a[idx], wa);
             }
         }
 
@@ -276,9 +287,9 @@ __global__ void fft_level_forward_radix16_initial(
             #pragma unroll
             for (int t = 0; t < 2; t++){
                 int idx = g * 4 + t;
-                uint3 wb = mul_mod(b[idx + 2], w);
-                c[idx] = add_mod(b[idx], wb);
-                c[idx + 2] = sub_mod(b[idx], wb);
+                uint3 wb = F::mul(b[idx + 2], w);
+                c[idx] = F::add(b[idx], wb);
+                c[idx + 2] = F::sub(b[idx], wb);
             }
         }
 
@@ -286,13 +297,14 @@ __global__ void fft_level_forward_radix16_initial(
         #pragma unroll
         for (int g = 0; g < 8; g++){
             int idx = g * 2;
-            uint3 wc = mul_mod(c[idx + 1], w3[g]);
-            parts[base + (size_t)step * idx] = add_mod(c[idx], wc);
-            parts[base + (size_t)step * (idx + 1)] = sub_mod(c[idx], wc);
+            uint3 wc = F::mul(c[idx + 1], w3[g]);
+            parts[base + (size_t)step * idx] = F::add(c[idx], wc);
+            parts[base + (size_t)step * (idx + 1)] = F::sub(c[idx], wc);
         }
     }
 }
 
+template<class F>
 __global__ void fft_level_forward_radix32(
     uint3 *parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -317,17 +329,17 @@ __global__ void fft_level_forward_radix32(
                 uint32_t bitrev_seq_id = ((seq_id << (4 - lv)) | (idx >> (lv + 1))) * 2;
                 uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
                 if (bitrev_seq_id >= 65536){
-                    twiddle_factor = mul_mod(twiddle_factor, roots_table_lv1[bitrev_seq_id >> 16]);
+                    twiddle_factor = F::mul(twiddle_factor, roots_table_lv1[bitrev_seq_id >> 16]);
                 }
-                /*uint3 twiddle_factor = mul_mod(
+                /*uint3 twiddle_factor = F::mul(
                     roots_table_lv1[bitrev_seq_id >> 16],
                     roots_table_lv2[bitrev_seq_id & 0xffff]
                 );*/
                 uint3 u = local_coefs[idx][threadIdx.x];
                 uint3 v = local_coefs[idx + stride][threadIdx.x];
-                uint3 w = mul_mod(v, twiddle_factor);
-                local_coefs[idx][threadIdx.x] = add_mod(u, w);
-                local_coefs[idx + stride][threadIdx.x] = sub_mod(u, w);
+                uint3 w = F::mul(v, twiddle_factor);
+                local_coefs[idx][threadIdx.x] = F::add(u, w);
+                local_coefs[idx + stride][threadIdx.x] = F::sub(u, w);
             }
             __syncthreads();
         }
@@ -338,6 +350,7 @@ __global__ void fft_level_forward_radix32(
     }
 }
 
+template<class F>
 __global__ void fft_level_forward_radix32_initial(
     uint32_t * A, uint32_t * B, uint3 *parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -357,11 +370,11 @@ __global__ void fft_level_forward_radix32_initial(
             if (group < N_half){
                 size_t offset_input = group * stride_A;
                 uint32_t idx = step_id + (size_t)step * t;
-                local_coefs[t][threadIdx.x] = make_uint3(idx < L_a ? A[offset_input + idx] : 0, 0, 0);
+                local_coefs[t][threadIdx.x] = F::input(idx < L_a ? A[offset_input + idx] : 0);
             }else{
                 size_t offset_input = (group - N_half) * stride_B;
                 uint32_t idx = step_id + (size_t)step * t;
-                local_coefs[t][threadIdx.x] = make_uint3(idx < L_b ? B[offset_input + idx] : 0, 0, 0);
+                local_coefs[t][threadIdx.x] = F::input(idx < L_b ? B[offset_input + idx] : 0);
             }
         }
         __syncthreads();
@@ -373,9 +386,9 @@ __global__ void fft_level_forward_radix32_initial(
                 const uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id];
                 uint3 u = local_coefs[idx][threadIdx.x];
                 uint3 v = local_coefs[idx + stride][threadIdx.x];
-                uint3 w = bitrev_seq_id ? mul_mod(v, twiddle_factor) : v;
-                local_coefs[idx][threadIdx.x] = add_mod(u, w);
-                local_coefs[idx + stride][threadIdx.x] = sub_mod(u, w);
+                uint3 w = bitrev_seq_id ? F::mul(v, twiddle_factor) : v;
+                local_coefs[idx][threadIdx.x] = F::add(u, w);
+                local_coefs[idx + stride][threadIdx.x] = F::sub(u, w);
             }
             __syncthreads();
         }
@@ -411,17 +424,41 @@ __device__ __forceinline__ int radix256_index(int level, int lane, int reg) {
     return 8 * lane + reg;
 }
 
+__host__ __device__ static size_t carry_stride(int k, size_t L) {
+    size_t K = (size_t)1 << k;
+    return ((L > K ? L : K) + 31) / 32 * 2;
+}
+
+// Normalize 32 adjacent convolution coefficients. Adding the preceding
+// lane's local carry (0..2) leaves a one-bit carry chain; a single integer
+// addition propagates all its generate bits through the ballot mask.
+__device__ __forceinline__ uint32_t normalize_warp_limb(uint32_t x,
+    uint32_t y, uint32_t z, uint32_t lane, uint32_t &carry_out) {
+    const uint64_t sum = (uint64_t)x + y + z;
+    const uint32_t local = sum >> 32;
+    const uint32_t previous = __shfl_up_sync(0xffffffffu, local, 1);
+    const uint32_t limb = (uint32_t)sum + (lane ? previous : 0);
+    const uint32_t generate = __ballot_sync(0xffffffffu, limb < (uint32_t)sum);
+    const uint32_t propagate = __ballot_sync(0xffffffffu, limb == 0xffffffffu);
+    const uint32_t incoming = ((generate << 1) + propagate) ^ propagate;
+    const uint32_t bit = (incoming >> lane) & 1u;
+    carry_out = local + (((generate | (propagate & incoming)) >> lane) & 1u);
+    return limb + bit;
+}
+
 // Each thread owns eight coefficients. Three stages at either end of the
 // tile operate on registers. The two shared-memory transposes change which
 // three index bits are local without scattering device-memory accesses.
-template<bool inverse, bool initial = false, bool reverse_limbs = false, bool low_output = false>
-__global__ __launch_bounds__(512, 2) void fft_radix256(uint3 *parts, int k, int i,
+template<class F, bool inverse, bool initial = false, bool reverse_limbs = false, bool low_output = false, bool finish = false>
+__global__ __launch_bounds__(finish ? 1024 : 512, finish ? 1 : 2) void fft_radix256(uint3 *parts, int k, int i,
     const uint3 *__restrict__ high, const uint3 *__restrict__ low, size_t rows,
     const uint32_t *A = nullptr, const uint32_t *B = nullptr,
     uint32_t La = 0, uint32_t Lb = 0, uint32_t sa = 0, uint32_t sb = 0,
-    bool single = false) {
-    constexpr int width = 16;
-    __shared__ uint3 tile[256][width];
+    bool single = false, uint32_t *ret = nullptr, uint32_t *carry_buf = nullptr,
+    const uint3 *tail = nullptr, int tail_k = 0, uint32_t wrap = 0) {
+    constexpr int width = finish ? 32 : 16;
+    extern __shared__ uint3 tile_data[];
+    auto tile = reinterpret_cast<uint3 (*)[width]>(tile_data);
     const int start = initial ? 0 : (inverse ? i - 7 : i);
     const int log_step = k - 8 - start;
     const uint32_t step = 1u << log_step;
@@ -443,7 +480,7 @@ __global__ __launch_bounds__(512, 2) void fft_radix256(uint3 *parts, int k, int 
                 const uint32_t *row = first ? A + group * sa : B + (group - rows / 2) * sb;
                 const uint32_t length = first ? La : Lb;
                 const uint32_t limb = idx < length ? row[reverse_limbs ? -(int64_t)idx : (int64_t)idx] : 0;
-                x[n] = make_uint3(limb, 0, 0);
+                x[n] = F::input(limb);
             } else x[n] = parts[base + (size_t)step * t];
         }
         #pragma unroll
@@ -472,39 +509,157 @@ __global__ __launch_bounds__(512, 2) void fft_radix256(uint3 *parts, int k, int 
                 uint32_t r = ((seq << (7 - lv)) + (index >> (lv + 1))) * 2;
                 if constexpr (inverse) r = __brev(-__brev(r));
                 uint3 w = low[r & 65535];
-                if (!initial && r >= 65536) w = mul_mod(w, high[r >> 16]);
+                if (!initial && !finish && r >= 65536) w = F::mul(w, high[r >> 16]);
                 if constexpr (inverse) {
                     if constexpr (low_output) {
                         if (lv == 7) {
-                            x[a] = add_mod(x[a], x[b]);
+                            x[a] = F::add(x[a], x[b]);
                             continue;
                         }
                     }
-                    const uint3 diff = sub_mod(x[a], x[b]);
-                    x[a] = add_mod(x[a], x[b]);
-                    x[b] = mul_mod(diff, w);
+                    const uint3 diff = F::sub(x[a], x[b]);
+                    x[a] = F::add(x[a], x[b]);
+                    x[b] = finish && r == 0 ? diff : F::mul(diff, w);
                 } else {
                     if (stage == 0 && half_input) {
                         x[b] = x[a];
                         continue;
                     }
                     const uint3 v = initial && r == 0 ? x[b] :
-                        (stage == 1 && half_input ? mul_limb_mod(w, x[b].x) : mul_mod(x[b], w));
-                    x[b] = sub_mod(x[a], v);
-                    x[a] = add_mod(x[a], v);
+                        (std::is_same_v<F, Wide> && stage == 1 && half_input ? mul_limb_mod(w, x[b].x) : F::mul(x[b], w));
+                    x[b] = F::sub(x[a], v);
+                    x[a] = F::add(x[a], v);
                 }
             }
         }
         #pragma unroll
         for (int n = 0; n < 8; ++n) {
             const int t = radix256_index(inverse ? 7 : 0, y, n);
-            if (!low_output || column + step * t < La)
+            if constexpr (finish) {
+                const uint32_t idx = column + step * t;
+                uint3 v = x[n];
+                if (idx + 1 < wrap)
+                    v = F::sub(v, tail[(group << tail_k) + wrap - 2 - idx]);
+                v = F::output(v);
+                const unsigned lane = threadIdx.x;
+                const uint32_t py = __shfl_up_sync(0xffffffffu, v.y, 1);
+                const uint32_t pz = __shfl_up_sync(0xffffffffu, v.z, 1);
+                const uint32_t ppz = __shfl_up_sync(0xffffffffu, v.z, 2);
+                uint32_t carry;
+                uint32_t word = normalize_warp_limb(v.x, lane ? py : 0,
+                    lane > 1 ? ppz : 0, lane, carry);
+                if (idx < La) ret[group * sa + idx] = word;
+                if (lane == 31) {
+                    uint64_t c = ((uint64_t)v.z << 32) + v.y + pz + carry;
+                    size_t pos = group * carry_stride(k, La) + (idx >> 5) * 2;
+                    carry_buf[pos] = (unsigned)c;
+                    carry_buf[pos + 1] = c >> 32;
+                }
+            } else if (!low_output || column + step * t < La)
                 parts[base + (size_t)step * t] = x[n];
         }
     }
 }
 
-template<int max_local_size>
+void init_ntt_precomputed_tables(NTTPrecomputedTables * tables){
+    fill_in_power_table_bitrev16<<<1, 1024>>>(tables->roots_table_lv1, 65536, make_uint3(arr_root0, arr_root1, arr_root2));
+    fill_in_power_table_bitrev16<<<1, 1024>>>(tables->roots_table_lv2, 65536, make_uint3(arr_root65536_0, arr_root65536_1, arr_root65536_2));
+    fill_in_power_table_linear<<<1, 1>>>(tables->inv2n_table, 33, make_uint3(arr_inv2_0, arr_inv2_1, arr_inv2_2));
+    if (tables->crt) {
+        auto t = tables->crt_tables();
+        init_crt_roots<<<256,256>>>(t.roots_table_lv1,t.roots_table_lv2,t.inv2n_table);
+        expand_roots<CRT><<<(1u << kRootTableBits) / 256, 256>>>(
+            t.expanded, t.roots_table_lv2, t.roots_table_lv1);
+    }
+    if (tables->expanded)
+        expand_roots<Wide><<<(1u << kRootTableBits) / 256, 256>>>(
+            tables->expanded, tables->roots_table_lv2, tables->roots_table_lv1);
+    int device, limit;
+    tables->finish256 = cudaGetDevice(&device) == cudaSuccess &&
+        cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) == cudaSuccess &&
+        limit >= 98304 && !std::getenv("GPUPI_NO_FINISH256");
+    // The final tile spans a full warp of adjacent columns to emit carry
+    // summaries directly. Use the ordinary schedule on smaller devices.
+    if (tables->finish256) {
+        tables->finish256 = cudaFuncSetAttribute(fft_radix256<Wide, true, false, false, false, true>,
+            cudaFuncAttributeMaxDynamicSharedMemorySize, 98304) == cudaSuccess &&
+            cudaFuncSetAttribute(fft_radix256<CRT, true, false, false, false, true>,
+            cudaFuncAttributeMaxDynamicSharedMemorySize, 98304) == cudaSuccess;
+        if (!tables->finish256) cudaGetLastError();
+    }
+}
+
+// Two adjacent butterfly levels share four coefficients and three roots.
+// Keep the intermediate values in registers across the two levels.
+template<class F, bool inverse>
+__device__ __forceinline__ void local_radix4(uint3 *a, uint32_t size,
+    uint32_t seq, int lv, const uint3 *hi, const uint3 *lo, uint32_t mask) {
+    const uint32_t stride = 1u << lv;
+    for (uint32_t t = threadIdx.x; t < size / 4; t += blockDim.x) {
+        const uint32_t group = t >> lv;
+        const uint32_t idx = t + 3 * (group << lv);
+        const uint32_t root = ((seq * size) >> (lv + 2)) + group;
+        uint3 x[4];
+        #pragma unroll
+        for (int n = 0; n < 4; ++n) x[n] = a[idx + n * stride];
+        #pragma unroll
+        for (int stage = 0; stage < 2; ++stage) {
+            const int bit = inverse ? stage : 1 - stage;
+            #pragma unroll
+            for (int n = 0; n < 2; ++n) {
+                const int p = n << (1 - bit), q = p + (1 << bit);
+                uint32_t r = bit ? 2 * root : 4 * root + 2 * n;
+                if constexpr (inverse) r = __brev(-__brev(r));
+                const uint3 w = lookup_root<F>(r, hi, lo, mask);
+                if constexpr (inverse) {
+                    const uint3 diff = F::sub(x[p], x[q]);
+                    x[p] = F::add(x[p], x[q]);
+                    x[q] = F::mul(diff, w);
+                } else {
+                    const uint3 v = F::mul(x[q], w);
+                    x[q] = F::sub(x[p], v);
+                    x[p] = F::add(x[p], v);
+                }
+            }
+        }
+        #pragma unroll
+        for (int n = 0; n < 4; ++n) a[idx + n * stride] = x[n];
+    }
+}
+
+// Process levels [first, end) of one shared-memory tile. Both directions
+// leave at most one unpaired radix-2 level.
+template<class F, bool inverse>
+__device__ __forceinline__ void local_levels(uint3 *a, uint32_t size,
+    uint32_t seq, int first, int end, const uint3 *hi, const uint3 *lo, uint32_t mask) {
+    while (end - first >= 2) {
+        local_radix4<F, inverse>(a, size, seq, inverse ? first : end - 2, hi, lo, mask);
+        __syncthreads();
+        if constexpr (inverse) first += 2;
+        else end -= 2;
+    }
+    if (first >= end) return;
+    const uint32_t stride = 1u << first;
+    for (uint32_t t = threadIdx.x; t < size / 2; t += blockDim.x) {
+        const uint32_t group = t >> first;
+        const uint32_t idx = t + (group << first);
+        uint32_t r = (((seq * size) >> (first + 1)) + group) * 2;
+        if constexpr (inverse) r = __brev(-__brev(r));
+        const uint3 w = lookup_root<F>(r, hi, lo, mask);
+        const uint3 u = a[idx], v = a[idx + stride];
+        if constexpr (inverse) {
+            a[idx] = F::add(u, v);
+            a[idx + stride] = F::mul(F::sub(u, v), w);
+        } else {
+            const uint3 z = F::mul(v, w);
+            a[idx] = F::add(u, z);
+            a[idx + stride] = F::sub(u, z);
+        }
+    }
+    __syncthreads();
+}
+
+template<class F, int max_local_size>
 __global__ void fft_level_forward_final(
     uint3 * parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -519,24 +674,8 @@ __global__ void fft_level_forward_final(
             local_coefs[t] = parts[j + t];
         }
         __syncthreads();
-        for (int lv = k - i - 1; lv >= 0; lv--){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = ((seq_id << (k - i - 1 - lv)) | (idx >> (lv + 1))) * 2;
-                uint3 twiddle_factor = lookup_root(bitrev_seq_id, roots_table_lv1, roots_table_lv2, mask);
-                /*uint3 twiddle_factor = mul_mod(
-                    roots_table_lv1[bitrev_seq_id >> 16],
-                    roots_table_lv2[bitrev_seq_id & 0xffff]
-                );*/
-                uint3 u = local_coefs[idx];
-                uint3 v = local_coefs[idx + stride];
-                uint3 w = mul_mod(v, twiddle_factor);
-                local_coefs[idx] = add_mod(u, w);
-                local_coefs[idx + stride] = sub_mod(u, w);
-            }
-            __syncthreads();
-        }
+        local_levels<F, false>(local_coefs, local_size, seq_id, 0, k - i,
+            roots_table_lv1, roots_table_lv2, mask);
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
             parts[j + t] = local_coefs[t];
         }
@@ -544,31 +683,35 @@ __global__ void fft_level_forward_final(
     }
 }
 
+template<class F>
 __device__ __forceinline__ uint3 normalize_inverse(uint3 x, unsigned k, const uint3 *scalar) {
 #ifdef GPUPI_OLD_NTT_SCALE
-    return mul_mod(x, *scalar);
+    return F::mul(x, *scalar);
 #else
+    if constexpr (std::is_same_v<F, CRT>) return F::mul(x, *scalar);
     return scale_inverse_power2(x, k);
 #endif
 }
 
+template<class F>
 __global__ void pointwise_mul(uint3 * parts_a, uint3 * parts_b, size_t total, uint3 * scalar_ptr, int k){
     for (size_t j = threadIdx.x + blockIdx.x * blockDim.x; j < total; j += blockDim.x * gridDim.x){
-        parts_a[j] = normalize_inverse(mul_mod(parts_a[j], parts_b[j]), k, scalar_ptr);
+        parts_a[j] = normalize_inverse<F>(F::mul(parts_a[j], parts_b[j]), k, scalar_ptr);
     }
 }
 
+template<class F>
 __global__ void pointwise_mul_broadcast(uint3 *a, const uint3 *b, size_t total,
     size_t K, const uint3 *scalar_ptr, int k) {
     for (size_t j = (size_t)blockIdx.x * blockDim.x + threadIdx.x; j < total;
          j += (size_t)blockDim.x * gridDim.x)
-        a[j] = normalize_inverse(mul_mod(a[j], b[j & (K - 1)]), k, scalar_ptr);
+        a[j] = normalize_inverse<F>(F::mul(a[j], b[j & (K - 1)]), k, scalar_ptr);
 }
 
 // Keep both local forward transforms and their product in shared memory.
 // When the inverse schedule uses an equal or smaller tile, do its local
 // stages here as well, avoiding intermediate global-memory round trips.
-template<int max_local_size, bool cached_b = false, bool accumulate = false>
+template<class F, int max_local_size, bool cached_b = false, bool accumulate = false>
 __global__ void fft_local_product(
     uint3 * parts_a, const uint3 * parts_b, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -586,24 +729,11 @@ __global__ void fft_local_product(
             if constexpr (!cached_b) b[t] = parts_b[j + t];
         }
         __syncthreads();
-        for (int lv = depth - 1; lv >= 2; --lv){
-            const uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size / 2; t += blockDim.x){
-                const int idx = ((t >> lv) << lv) + t;
-                const uint32_t root_idx = ((seq_id << (depth - 1 - lv)) | (idx >> (lv + 1))) * 2;
-                uint3 w = lookup_root(root_idx, roots_table_lv1, roots_table_lv2, root_mask);
-                const uint3 ua = a[idx];
-                const uint3 va = mul_mod(a[idx + stride], w);
-                a[idx] = add_mod(ua, va);
-                a[idx + stride] = sub_mod(ua, va);
-                if constexpr (!cached_b) {
-                    const uint3 ub = b[idx], vb = mul_mod(b[idx + stride], w);
-                    b[idx] = add_mod(ub, vb);
-                    b[idx + stride] = sub_mod(ub, vb);
-                }
-            }
-            __syncthreads();
-        }
+        local_levels<F, false>(a, local_size, seq_id, 2, depth,
+            roots_table_lv1, roots_table_lv2, root_mask);
+        if constexpr (!cached_b)
+            local_levels<F, false>(b, local_size, seq_id, 2, depth,
+                roots_table_lv1, roots_table_lv2, root_mask);
         // Fuse the innermost two levels on four consecutive coefficients.
         // The forward and inverse butterflies around the pointwise product
         // use the same thread, so no shared-memory exchange is needed here.
@@ -620,14 +750,14 @@ __global__ void fft_local_product(
                 for (int t = 0; t < 2; ++t) {
                     const int p = t + ((t >> lv) << lv), q = p + (1 << lv);
                     const uint32_t r = ((seq_id << depth) + first + p) >> (lv + 1) << 1;
-                    uint3 w = lookup_root(r, roots_table_lv1, roots_table_lv2, root_mask);
-                    const uint3 v = mul_mod(x[q], w);
-                    x[q] = sub_mod(x[p], v);
-                    x[p] = add_mod(x[p], v);
+                    uint3 w = lookup_root<F>(r, roots_table_lv1, roots_table_lv2, root_mask);
+                    const uint3 v = F::mul(x[q], w);
+                    x[q] = F::sub(x[p], v);
+                    x[p] = F::add(x[p], v);
                     if constexpr (!cached_b) {
-                        const uint3 z = mul_mod(y[q], w);
-                        y[q] = sub_mod(y[p], z);
-                        y[p] = add_mod(y[p], z);
+                        const uint3 z = F::mul(y[q], w);
+                        y[q] = F::sub(y[p], z);
+                        y[p] = F::add(y[p], z);
                     }
                 }
             }
@@ -635,9 +765,9 @@ __global__ void fft_local_product(
             #pragma unroll
             for (int n = 0; n < 4; ++n) {
                 const uint3 v = cached_b ? (parts_b ? parts_b[offset + first + n] : x[n]) : y[n];
-                uint3 prod = mul_mod(x[n], v);
-                if constexpr (accumulate) prod = add_mod(prod, summand[j + first + n]);
-                x[n] = normalize_inverse(prod, k, scalar_ptr);
+                uint3 prod = F::mul(x[n], v);
+                if constexpr (accumulate) prod = F::add(prod, summand[j + first + n]);
+                x[n] = normalize_inverse<F>(prod, k, scalar_ptr);
             }
             #pragma unroll
             for (int lv = 0; lv < 2; ++lv) {
@@ -647,29 +777,18 @@ __global__ void fft_local_product(
                     const int p = t + ((t >> lv) << lv), q = p + (1 << lv);
                     uint32_t r = ((seq_id << depth) + first + p) >> (lv + 1) << 1;
                     r = __brev(-__brev(r));
-                    uint3 w = lookup_root(r, roots_table_lv1, roots_table_lv2, root_mask);
-                    const uint3 v = sub_mod(x[p], x[q]);
-                    x[p] = add_mod(x[p], x[q]);
-                    x[q] = mul_mod(v, w);
+                    uint3 w = lookup_root<F>(r, roots_table_lv1, roots_table_lv2, root_mask);
+                    const uint3 v = F::sub(x[p], x[q]);
+                    x[p] = F::add(x[p], x[q]);
+                    x[q] = F::mul(v, w);
                 }
             }
             #pragma unroll
             for (int n = 0; n < 4; ++n) a[first + n] = x[n];
         }
         __syncthreads();
-        for (int lv = 2; lv < backward_levels; ++lv){
-            const uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size / 2; t += blockDim.x){
-                const int idx = ((t >> lv) << lv) + t;
-                uint32_t root_idx = ((seq_id << (depth - 1 - lv)) | (idx >> (lv + 1))) * 2;
-                root_idx = __brev(-__brev(root_idx));
-                uint3 w = lookup_root(root_idx, roots_table_lv1, roots_table_lv2, root_mask);
-                const uint3 u = a[idx], v = a[idx + stride];
-                a[idx] = add_mod(u, v);
-                a[idx + stride] = mul_mod(sub_mod(u, v), w);
-            }
-            __syncthreads();
-        }
+        local_levels<F, true>(a, local_size, seq_id, 2, backward_levels,
+            roots_table_lv1, roots_table_lv2, root_mask);
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
             parts_a[j + t] = a[t];
         }
@@ -677,6 +796,7 @@ __global__ void fft_local_product(
     }
 }
 
+template<class F>
 __global__ void fft_level_backward(uint3 * parts, int k, int i, const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2, size_t N){
     uint32_t step = 1 << (k - 1 - i);
     uint32_t seq_len = 1 << i;
@@ -685,20 +805,21 @@ __global__ void fft_level_backward(uint3 * parts, int k, int i, const uint3 * __
         uint32_t seq_id = (j >> (k - 1 - i)) & (seq_len - 1);
         uint32_t step_id = j & (step - 1);
         uint32_t bitrev_seq_id = __brev(-__brev(seq_id * 2));
-        uint3 twiddle_factor = mul_mod(
+        uint3 twiddle_factor = F::mul(
             roots_table_lv1[bitrev_seq_id >> 16],
             roots_table_lv2[bitrev_seq_id & 0xffff]
         );
         uint3 u = parts[offset +        step_id];
         uint3 v = parts[offset + step + step_id];
-        uint3 w = sub_mod(u, v);
-        u = add_mod(u, v);
-        v = mul_mod(w, twiddle_factor);
+        uint3 w = F::sub(u, v);
+        u = F::add(u, v);
+        v = F::mul(w, twiddle_factor);
         parts[offset +        step_id] = u;
         parts[offset + step + step_id] = v;
     }
 }
 
+template<class F>
 __global__ void fft_level_backward_radix16(uint3 * parts, int k, int i, const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2, size_t N){
     i -= 3;
     uint32_t step = 1u << (k - 4 - i);
@@ -717,19 +838,19 @@ __global__ void fft_level_backward_radix16(uint3 * parts, int k, int i, const ui
         uint32_t bitrev_seq_id22 = __brev(-__brev(seq_id * 8 + 4));
         uint32_t bitrev_seq_id23 = __brev(-__brev(seq_id * 8 + 6));
 
-        uint3 w0 = mul_mod(roots_table_lv1[bitrev_seq_id0 >> 16], roots_table_lv2[bitrev_seq_id0 & 0xffff]);
-        uint3 w10 = mul_mod(roots_table_lv1[bitrev_seq_id10 >> 16], roots_table_lv2[bitrev_seq_id10 & 0xffff]);
-        uint3 w11 = mul_mod(roots_table_lv1[bitrev_seq_id11 >> 16], roots_table_lv2[bitrev_seq_id11 & 0xffff]);
-        uint3 w20 = mul_mod(roots_table_lv1[bitrev_seq_id20 >> 16], roots_table_lv2[bitrev_seq_id20 & 0xffff]);
-        uint3 w21 = mul_mod(roots_table_lv1[bitrev_seq_id21 >> 16], roots_table_lv2[bitrev_seq_id21 & 0xffff]);
-        uint3 w22 = mul_mod(roots_table_lv1[bitrev_seq_id22 >> 16], roots_table_lv2[bitrev_seq_id22 & 0xffff]);
-        uint3 w23 = mul_mod(roots_table_lv1[bitrev_seq_id23 >> 16], roots_table_lv2[bitrev_seq_id23 & 0xffff]);
+        uint3 w0 = F::mul(roots_table_lv1[bitrev_seq_id0 >> 16], roots_table_lv2[bitrev_seq_id0 & 0xffff]);
+        uint3 w10 = F::mul(roots_table_lv1[bitrev_seq_id10 >> 16], roots_table_lv2[bitrev_seq_id10 & 0xffff]);
+        uint3 w11 = F::mul(roots_table_lv1[bitrev_seq_id11 >> 16], roots_table_lv2[bitrev_seq_id11 & 0xffff]);
+        uint3 w20 = F::mul(roots_table_lv1[bitrev_seq_id20 >> 16], roots_table_lv2[bitrev_seq_id20 & 0xffff]);
+        uint3 w21 = F::mul(roots_table_lv1[bitrev_seq_id21 >> 16], roots_table_lv2[bitrev_seq_id21 & 0xffff]);
+        uint3 w22 = F::mul(roots_table_lv1[bitrev_seq_id22 >> 16], roots_table_lv2[bitrev_seq_id22 & 0xffff]);
+        uint3 w23 = F::mul(roots_table_lv1[bitrev_seq_id23 >> 16], roots_table_lv2[bitrev_seq_id23 & 0xffff]);
 
         uint3 w3[8];
         #pragma unroll
         for (int g = 0; g < 8; g++){
             uint32_t bitrev_seq_id3 = __brev(-__brev(seq_id * 16 + g * 2));
-            w3[g] = mul_mod(roots_table_lv1[bitrev_seq_id3 >> 16], roots_table_lv2[bitrev_seq_id3 & 0xffff]);
+            w3[g] = F::mul(roots_table_lv1[bitrev_seq_id3 >> 16], roots_table_lv2[bitrev_seq_id3 & 0xffff]);
         }
 
         size_t base = offset + step_id;
@@ -745,8 +866,8 @@ __global__ void fft_level_backward_radix16(uint3 * parts, int k, int i, const ui
         #pragma unroll
         for (int g = 0; g < 8; g++){
             int idx = g * 2;
-            a[idx] = add_mod(y[idx], y[idx + 1]);
-            a[idx + 1] = mul_mod(sub_mod(y[idx], y[idx + 1]), w3[g]);
+            a[idx] = F::add(y[idx], y[idx + 1]);
+            a[idx + 1] = F::mul(F::sub(y[idx], y[idx + 1]), w3[g]);
         }
 
         // stage i+2
@@ -757,8 +878,8 @@ __global__ void fft_level_backward_radix16(uint3 * parts, int k, int i, const ui
             #pragma unroll
             for (int t = 0; t < 2; t++){
                 int idx = g * 4 + t;
-                b[idx] = add_mod(a[idx], a[idx + 2]);
-                b[idx + 2] = mul_mod(sub_mod(a[idx], a[idx + 2]), w);
+                b[idx] = F::add(a[idx], a[idx + 2]);
+                b[idx + 2] = F::mul(F::sub(a[idx], a[idx + 2]), w);
             }
         }
 
@@ -770,20 +891,21 @@ __global__ void fft_level_backward_radix16(uint3 * parts, int k, int i, const ui
             #pragma unroll
             for (int t = 0; t < 4; t++){
                 int idx = g * 8 + t;
-                c[idx] = add_mod(b[idx], b[idx + 4]);
-                c[idx + 4] = mul_mod(sub_mod(b[idx], b[idx + 4]), w);
+                c[idx] = F::add(b[idx], b[idx + 4]);
+                c[idx + 4] = F::mul(F::sub(b[idx], b[idx + 4]), w);
             }
         }
 
         // stage i
         #pragma unroll
         for (int t = 0; t < 8; t++){
-            parts[base + (size_t)step * t] = add_mod(c[t], c[t + 8]);
-            parts[base + (size_t)step * (t + 8)] = mul_mod(sub_mod(c[t], c[t + 8]), w0);
+            parts[base + (size_t)step * t] = F::add(c[t], c[t + 8]);
+            parts[base + (size_t)step * (t + 8)] = F::mul(F::sub(c[t], c[t + 8]), w0);
         }
     }
 }
 
+template<class F>
 __global__ void fft_level_backward_radix32(
     uint3 *parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -812,12 +934,12 @@ __global__ void fft_level_backward_radix32(
                 bitrev_seq_id = __brev(-__brev(bitrev_seq_id));
                 uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
                 if (bitrev_seq_id >= 65536){
-                    twiddle_factor = mul_mod(twiddle_factor, roots_table_lv1[bitrev_seq_id >> 16]);
+                    twiddle_factor = F::mul(twiddle_factor, roots_table_lv1[bitrev_seq_id >> 16]);
                 }
                 uint3 u = local_coefs[idx][threadIdx.x];
                 uint3 v = local_coefs[idx + stride][threadIdx.x];
-                local_coefs[idx][threadIdx.x] = add_mod(u, v);
-                local_coefs[idx + stride][threadIdx.x] = mul_mod(sub_mod(u, v), twiddle_factor);
+                local_coefs[idx][threadIdx.x] = F::add(u, v);
+                local_coefs[idx + stride][threadIdx.x] = F::mul(F::sub(u, v), twiddle_factor);
             }
             __syncthreads();
         }
@@ -840,28 +962,7 @@ __device__ __forceinline__ ushort2 combine_carry(ushort2 a, ushort2 b){
     return a;
 }
 
-__host__ __device__ static size_t carry_stride(int k, size_t L) {
-    size_t K = (size_t)1 << k;
-    return ((L > K ? L : K) + 31) / 32 * 2;
-}
-
-// Normalize 32 adjacent convolution coefficients. Adding the preceding
-// lane's local carry (0..2) leaves a one-bit carry chain; a single integer
-// addition propagates all its generate bits through the ballot mask.
-__device__ __forceinline__ uint32_t normalize_warp_limb(uint32_t x,
-    uint32_t y, uint32_t z, uint32_t lane, uint32_t &carry_out) {
-    const uint64_t sum = (uint64_t)x + y + z;
-    const uint32_t local = sum >> 32;
-    const uint32_t previous = __shfl_up_sync(0xffffffffu, local, 1);
-    const uint32_t limb = (uint32_t)sum + (lane ? previous : 0);
-    const uint32_t generate = __ballot_sync(0xffffffffu, limb < (uint32_t)sum);
-    const uint32_t propagate = __ballot_sync(0xffffffffu, limb == 0xffffffffu);
-    const uint32_t incoming = ((generate << 1) + propagate) ^ propagate;
-    const uint32_t bit = (incoming >> lane) & 1u;
-    carry_out = local + (((generate | (propagate & incoming)) >> lane) & 1u);
-    return limb + bit;
-}
-
+template<class F>
 __global__ void fft_level_backward_radix32_initial(
     uint3 *parts, int k,
     uint32_t * ret, uint32_t * workspace,
@@ -890,9 +991,9 @@ __global__ void fft_level_backward_radix32_initial(
                 uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
                 uint3 u = local_coefs[idx][threadIdx.x];
                 uint3 v = local_coefs[idx + stride][threadIdx.x];
-                local_coefs[idx][threadIdx.x] = add_mod(u, v);
-                const uint3 diff = sub_mod(u, v);
-                local_coefs[idx + stride][threadIdx.x] = bitrev_seq_id ? mul_mod(diff, twiddle_factor) : diff;
+                local_coefs[idx][threadIdx.x] = F::add(u, v);
+                const uint3 diff = F::sub(u, v);
+                local_coefs[idx + stride][threadIdx.x] = bitrev_seq_id ? F::mul(diff, twiddle_factor) : diff;
             }
             __syncthreads();
         }
@@ -901,9 +1002,14 @@ __global__ void fft_level_backward_radix32_initial(
             for (int t = threadIdx.y; t < 32; t += blockDim.y) {
                 uint32_t idx = step_id + (size_t)step * t;
                 if (idx + 1 < wrap)
-                    local_coefs[t][threadIdx.x] = sub_mod(local_coefs[t][threadIdx.x],
+                    local_coefs[t][threadIdx.x] = F::sub(local_coefs[t][threadIdx.x],
                         tail[((size_t)group << tail_k) + wrap - 2 - idx]);
             }
+            __syncthreads();
+        }
+        if constexpr (std::is_same_v<F, CRT>) {
+            for (int t = threadIdx.y; t < 32; t += blockDim.y)
+                local_coefs[t][threadIdx.x] = F::output(local_coefs[t][threadIdx.x]);
             __syncthreads();
         }
         for (int t = threadIdx.y; t < 32; t += blockDim.y){
@@ -932,6 +1038,7 @@ __global__ void fft_level_backward_radix32_initial(
     }
 }
 
+template<class F>
 __global__ void fft_level_backward_radix16_initial(
     uint3 *parts, int k,
     uint32_t * ret, uint32_t * workspace,
@@ -981,8 +1088,8 @@ __global__ void fft_level_backward_radix16_initial(
         #pragma unroll
         for (int g = 0; g < 8; g++){
             int idx = g * 2;
-            a[idx] = add_mod(y[idx], y[idx + 1]);
-            a[idx + 1] = mul_mod(sub_mod(y[idx], y[idx + 1]), w3[g]);
+            a[idx] = F::add(y[idx], y[idx + 1]);
+            a[idx + 1] = F::mul(F::sub(y[idx], y[idx + 1]), w3[g]);
         }
 
         // stage i+2
@@ -993,8 +1100,8 @@ __global__ void fft_level_backward_radix16_initial(
             #pragma unroll
             for (int t = 0; t < 2; t++){
                 int idx = g * 4 + t;
-                b[idx] = add_mod(a[idx], a[idx + 2]);
-                b[idx + 2] = mul_mod(sub_mod(a[idx], a[idx + 2]), w);
+                b[idx] = F::add(a[idx], a[idx + 2]);
+                b[idx + 2] = F::mul(F::sub(a[idx], a[idx + 2]), w);
             }
         }
 
@@ -1006,8 +1113,8 @@ __global__ void fft_level_backward_radix16_initial(
             #pragma unroll
             for (int t = 0; t < 4; t++){
                 int idx = g * 8 + t;
-                c[idx] = add_mod(b[idx], b[idx + 4]);
-                c[idx + 4] = mul_mod(sub_mod(b[idx], b[idx + 4]), w);
+                c[idx] = F::add(b[idx], b[idx + 4]);
+                c[idx + 4] = F::mul(F::sub(b[idx], b[idx + 4]), w);
             }
         }
 
@@ -1016,15 +1123,16 @@ __global__ void fft_level_backward_radix16_initial(
         // stage i
         #pragma unroll
         for (int t = 0; t < 8; t++){
-            d[t] = add_mod(c[t], c[t + 8]);
-            d[t+8] = mul_mod(sub_mod(c[t], c[t + 8]), w0);
+            d[t] = F::add(c[t], c[t + 8]);
+            d[t+8] = F::mul(F::sub(c[t], c[t + 8]), w0);
         }
 
         for (int t = 0; t < 16; t ++){
             uint3 dt = d[t];
             uint32_t coefficient_idx = step_id + (size_t)step * t;
             if (tail && coefficient_idx + 1 < wrap)
-                dt = sub_mod(dt, tail[((size_t)group << tail_k) + wrap - 2 - coefficient_idx]);
+                dt = F::sub(dt, tail[((size_t)group << tail_k) + wrap - 2 - coefficient_idx]);
+            dt = F::output(dt);
             uint32_t r0_value = dt.x;
             uint32_t d_prev_y = cuda::device::warp_shuffle_up<32>(dt.y, 1);
             uint32_t d_prev_z = cuda::device::warp_shuffle_up<32>(dt.z, 1);
@@ -1053,7 +1161,7 @@ __global__ void fft_level_backward_radix16_initial(
     }
 }
 
-template<int max_local_size>
+template<class F, int max_local_size>
 __global__ void fft_level_backward_final(
     uint3 * parts, int k, int i,
     const uint3 * __restrict__ roots_table_lv1, const uint3 * __restrict__ roots_table_lv2,
@@ -1068,24 +1176,8 @@ __global__ void fft_level_backward_final(
             local_coefs[t] = parts[j + t];
         }
         __syncthreads();
-        for (int lv = 0; lv < k - i; lv ++){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = ((seq_id << (k - i - 1 - lv)) | (idx >> (lv + 1))) * 2;
-                bitrev_seq_id = __brev(-__brev(bitrev_seq_id));
-                uint3 twiddle_factor = lookup_root(bitrev_seq_id, roots_table_lv1, roots_table_lv2, mask);
-                /*uint3 twiddle_factor = mul_mod(
-                    roots_table_lv1[bitrev_seq_id >> 16],
-                    roots_table_lv2[bitrev_seq_id & 0xffff]
-                );*/
-                uint3 u = local_coefs[idx];
-                uint3 v = local_coefs[idx + stride];
-                local_coefs[idx] = add_mod(u, v);
-                local_coefs[idx + stride] = mul_mod(sub_mod(u, v), twiddle_factor);
-            }
-            __syncthreads();
-        }
+        local_levels<F, true>(local_coefs, local_size, seq_id, 0, k - i,
+            roots_table_lv1, roots_table_lv2, mask);
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
             parts[j + t] = local_coefs[t];
         }
@@ -1093,6 +1185,7 @@ __global__ void fft_level_backward_final(
     }
 }
 
+template<class F>
 __global__ void add3_single_block(uint3 * parts, uint32_t * ret, size_t N, int k, size_t L, uint32_t stride_ret){
     __shared__ ushort2 carryInfo[32];
     parts += ((size_t)blockIdx.x) << k;
@@ -1104,12 +1197,12 @@ __global__ void add3_single_block(uint3 * parts, uint32_t * ret, size_t N, int k
             uint32_t r0_value, r1_value;
             uint32_t c0_value, c1_value;
             uint32_t t0_value, t1_value;
-            r0_value = parts[i].x;
-            r1_value = parts[i + 1].x;
-            c0_value = (i == 0) ? 0 : parts[i - 1].y;
-            c1_value = parts[i].y;
-            t0_value = (i <= 1) ? 0 : parts[i - 2].z;
-            t1_value = (i == 0) ? 0 : parts[i - 1].z;
+            r0_value = F::output(parts[i]).x;
+            r1_value = F::output(parts[i + 1]).x;
+            c0_value = (i == 0) ? 0 : F::output(parts[i - 1]).y;
+            c1_value = F::output(parts[i]).y;
+            t0_value = (i <= 1) ? 0 : F::output(parts[i - 2]).z;
+            t1_value = (i == 0) ? 0 : F::output(parts[i - 1]).z;
             ushort2 carry;
 
             r0_value = add_cc(r0_value, c0_value);
@@ -1466,7 +1559,7 @@ __global__ void add2_single_block(uint32_t * ret, uint32_t * workspace, size_t N
     }
 }
 
-template<int max_local_size, bool broadcast_b = false>
+template<class F, int max_local_size, bool broadcast_b = false>
 __global__ void mul_fft_local(uint32_t * A, uint32_t * B, uint32_t * ret, const uint3 * __restrict__ roots_table_lv2, uint3 * inv2n, uint32_t N, uint32_t L_a, uint32_t L_b, uint32_t stride_A, uint32_t stride_B, uint32_t stride_ret, int k, const uint3 *cached_b = nullptr){
     __shared__ uint3 local_coefs_a[max_local_size], local_coefs_b[max_local_size];
     //__shared__ ushort2 carry_prop[32];
@@ -1478,48 +1571,21 @@ __global__ void mul_fft_local(uint32_t * A, uint32_t * B, uint32_t * ret, const 
     ret += ((size_t)blockIdx.x) * stride_ret;
     for (uint32_t j = blockIdx.x; j < N; j += gridDim.x){
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
-            local_coefs_a[t] = make_uint3((t < L_a) ? A[t] : 0, 0, 0);
-            local_coefs_b[t] = broadcast_b ? cached_b[t] : make_uint3((t < L_b) ? B[t] : 0, 0, 0);
+            local_coefs_a[t] = F::input((t < L_a) ? A[t] : 0);
+            local_coefs_b[t] = broadcast_b ? cached_b[t] : F::input((t < L_b) ? B[t] : 0);
         }
         __syncthreads();
-        for (int lv = k - 1; lv >= 0; lv--){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = (idx >> (lv + 1)) * 2;
-                uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
-                uint3 u_a = local_coefs_a[idx];
-                uint3 v_a = local_coefs_a[idx + stride];
-                uint3 w_a = mul_mod(v_a, twiddle_factor);
-                local_coefs_a[idx] = add_mod(u_a, w_a);
-                local_coefs_a[idx + stride] = sub_mod(u_a, w_a);
-
-                if constexpr (!broadcast_b) {
-                    uint3 u_b = local_coefs_b[idx];
-                    uint3 v_b = local_coefs_b[idx + stride];
-                    uint3 w_b = mul_mod(v_b, twiddle_factor);
-                    local_coefs_b[idx] = add_mod(u_b, w_b);
-                    local_coefs_b[idx + stride] = sub_mod(u_b, w_b);
-                }
-            }
-            __syncthreads();
-        }
+        local_levels<F, false>(local_coefs_a, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
+        if constexpr (!broadcast_b)
+            local_levels<F, false>(local_coefs_b, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
-            local_coefs_a[t] = normalize_inverse(mul_mod(local_coefs_a[t], local_coefs_b[t]), k, inv2n);
+            local_coefs_a[t] = normalize_inverse<F>(F::mul(local_coefs_a[t], local_coefs_b[t]), k, inv2n);
         }
         __syncthreads();
-        for (int lv = 0; lv < k; lv++){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = (idx >> (lv + 1)) * 2;
-                bitrev_seq_id = __brev(-__brev(bitrev_seq_id));
-                uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
-                uint3 u = local_coefs_a[idx];
-                uint3 v = local_coefs_a[idx + stride];
-                local_coefs_a[idx] = add_mod(u, v);
-                local_coefs_a[idx + stride] = mul_mod(sub_mod(u, v), twiddle_factor);
-            }
+        local_levels<F, true>(local_coefs_a, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
+        if constexpr (std::is_same_v<F, CRT>) {
+            for (int t = threadIdx.x; t < local_size; t += blockDim.x)
+                local_coefs_a[t] = F::output(local_coefs_a[t]);
             __syncthreads();
         }
         uint32_t r0_value, r1_value;
@@ -1618,7 +1684,7 @@ __global__ void mul_fft_local(uint32_t * A, uint32_t * B, uint32_t * ret, const 
     }
 }
 
-template<int max_local_size>
+template<class F, int max_local_size>
 __global__ void mul_fft_local_spill(uint32_t * A, uint32_t * B, uint32_t * ret, uint3 * workspace, const uint3 * __restrict__ roots_table_lv2, uint3 * inv2n, uint32_t N, uint32_t L_a, uint32_t L_b, uint32_t stride_A, uint32_t stride_B, uint32_t stride_ret, int k){
     __shared__ uint3 local_coefs_a[max_local_size];
     ushort2 * carry_prop = (ushort2 *)local_coefs_a;
@@ -1630,62 +1696,28 @@ __global__ void mul_fft_local_spill(uint32_t * A, uint32_t * B, uint32_t * ret, 
     workspace += ((size_t)blockIdx.x) * local_size;
     for (uint32_t j = blockIdx.x; j < N; j += gridDim.x){
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
-            local_coefs_a[t] = make_uint3((t < L_a) ? A[t] : 0, 0, 0);
+            local_coefs_a[t] = F::input((t < L_a) ? A[t] : 0);
         }
         __syncthreads();
-        for (int lv = k - 1; lv >= 0; lv--){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = (idx >> (lv + 1)) * 2;
-                uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
-                uint3 u_a = local_coefs_a[idx];
-                uint3 v_a = local_coefs_a[idx + stride];
-                uint3 w_a = mul_mod(v_a, twiddle_factor);
-                local_coefs_a[idx] = add_mod(u_a, w_a);
-                local_coefs_a[idx + stride] = sub_mod(u_a, w_a);
-            }
-            __syncthreads();
-        }
+        local_levels<F, false>(local_coefs_a, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
             workspace[t] = local_coefs_a[t];
         }
         __syncthreads();
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
-            local_coefs_a[t] = make_uint3((t < L_b) ? B[t] : 0, 0, 0);
+            local_coefs_a[t] = F::input((t < L_b) ? B[t] : 0);
         }
         __syncthreads();
-        for (int lv = k - 1; lv >= 0; lv--){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = (idx >> (lv + 1)) * 2;
-                uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
-                uint3 u_a = local_coefs_a[idx];
-                uint3 v_a = local_coefs_a[idx + stride];
-                uint3 w_a = mul_mod(v_a, twiddle_factor);
-                local_coefs_a[idx] = add_mod(u_a, w_a);
-                local_coefs_a[idx + stride] = sub_mod(u_a, w_a);
-            }
-            __syncthreads();
-        }
+        local_levels<F, false>(local_coefs_a, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
         __syncthreads();
         for (int t = threadIdx.x; t < local_size; t += blockDim.x){
-            local_coefs_a[t] = normalize_inverse(mul_mod(local_coefs_a[t], workspace[t]), k, inv2n);
+            local_coefs_a[t] = normalize_inverse<F>(F::mul(local_coefs_a[t], workspace[t]), k, inv2n);
         }
         __syncthreads();
-        for (int lv = 0; lv < k; lv++){
-            uint32_t stride = 1u << lv;
-            for (int t = threadIdx.x; t < local_size >> 1; t += blockDim.x){
-                int idx = ((t >> lv) << lv) + t;
-                uint32_t bitrev_seq_id = (idx >> (lv + 1)) * 2;
-                bitrev_seq_id = __brev(-__brev(bitrev_seq_id));
-                uint3 twiddle_factor = roots_table_lv2[bitrev_seq_id & 0xffff];
-                uint3 u = local_coefs_a[idx];
-                uint3 v = local_coefs_a[idx + stride];
-                local_coefs_a[idx] = add_mod(u, v);
-                local_coefs_a[idx + stride] = mul_mod(sub_mod(u, v), twiddle_factor);
-            }
+        local_levels<F, true>(local_coefs_a, local_size, 0, 0, k, nullptr, roots_table_lv2, 65535);
+        if constexpr (std::is_same_v<F, CRT>) {
+            for (int t = threadIdx.x; t < local_size; t += blockDim.x)
+                local_coefs_a[t] = F::output(local_coefs_a[t]);
             __syncthreads();
         }
         uint32_t r0_value, r1_value;
@@ -1968,6 +2000,7 @@ static uint32_t cyclic_wrap(size_t L, uint32_t La, uint32_t Lb) {
     return K >= 16384 && La <= K && Lb <= K && L > K && L - K <= K / 4 ? (uint32_t)(L - K) : 0;
 }
 
+template<class F>
 __global__ void fill_reverse_tail(const uint32_t *A, const uint32_t *B,
     uint3 *parts, uint32_t N, uint32_t La, uint32_t Lb,
     uint32_t sa, uint32_t sb, uint32_t wrap, int k) {
@@ -1981,10 +2014,11 @@ __global__ void fill_reverse_tail(const uint32_t *A, const uint32_t *B,
             if (row < N) value = A[row * sa + La - 1 - i];
             else value = B[(row - N) * sb + Lb - 1 - i];
         }
-        parts[j] = make_uint3(value, 0, 0);
+        parts[j] = F::input(value);
     }
 }
 
+template<class F>
 static void compute_reverse_tail(const uint32_t *A, const uint32_t *B,
     uint3 *parts, uint32_t N, uint32_t La, uint32_t Lb,
     uint32_t sa, uint32_t sb, uint32_t wrap, int k, NTTPrecomputedTables t) {
@@ -1993,7 +2027,7 @@ static void compute_reverse_tail(const uint32_t *A, const uint32_t *B,
     // no nonzero coefficient above K, so only carry emission is needed.
     if (wrap == 1) return;
     if (k < 16)
-        fill_reverse_tail<<<min((size_t)65535, (N * 2 * T + 255) / 256), 256>>>(
+        fill_reverse_tail<F><<<min((size_t)65535, (N * 2 * T + 255) / 256), 256>>>(
             A, B, parts, N, La, Lb, sa, sb, wrap, k);
     // Reverse the same schedule for the inverse. Its local transform
     // and pointwise product can then share the forward tile.
@@ -2001,7 +2035,7 @@ static void compute_reverse_tail(const uint32_t *A, const uint32_t *B,
     int count = 0, i = 0;
     if (k >= 16) {
         const size_t rows = (size_t)2 * N;
-        fft_radix256<false, true, true><<<min((size_t)65536, rows << (k - 12)), dim3(16, 32)>>>(
+        fft_radix256<F, false, true, true><<<min((size_t)65536, rows << (k - 12)), dim3(16, 32), 49152>>>(
             parts, k, 0, t.roots_table_lv1, t.roots_table_lv2, rows,
             A + La - 1, B + Lb - 1, wrap - 1, wrap - 1, sa, sb);
         radix_levels[count++] = 8;
@@ -2013,13 +2047,13 @@ static void compute_reverse_tail(const uint32_t *A, const uint32_t *B,
                            op == FFT_SCHEDULE_RADIX32 ? 5 : 4;
         const size_t rows = (size_t)2 * N;
         if (levels == 8) {
-            fft_radix256<false><<<min((size_t)65536, rows << (k - 12)), dim3(16, 32)>>>(
+            fft_radix256<F, false><<<min((size_t)65536, rows << (k - 12)), dim3(16, 32), 49152>>>(
                 parts, k, i, t.roots_table_lv1, t.roots_table_lv2, rows);
         } else if (levels == 5) {
-            fft_level_forward_radix32<<<min((size_t)65536, rows << (k - 10)), dim3(32, 8)>>>(
+            fft_level_forward_radix32<F><<<min((size_t)65536, rows << (k - 10)), dim3(32, 8)>>>(
                 parts, k, i, t.roots_table_lv1, t.roots_table_lv2, rows);
         } else {
-            fft_level_forward_radix16<<<min((size_t)65536, rows << (k - 10)), 64>>>(
+            fft_level_forward_radix16<F><<<min((size_t)65536, rows << (k - 10)), 64>>>(
                 parts, k, i, t.roots_table_lv1, t.roots_table_lv2, rows);
         }
         radix_levels[count++] = levels;
@@ -2028,33 +2062,34 @@ static void compute_reverse_tail(const uint32_t *A, const uint32_t *B,
     const size_t blocks = min((size_t)65536, (size_t)N << i);
     const int depth = k - i;
     if (depth <= 10)
-        fft_local_product<1024><<<blocks, min(256, 1 << (depth - 1))>>>(parts, parts + N * T,
+        fft_local_product<F, 1024><<<blocks, min(256, 1 << (depth - 1))>>>(parts, parts + N * T,
             k, i, t.roots_table_lv1, t.local_roots(), N, t.inv2n_table + k, depth, 0, t.local_mask());
     else
-        fft_local_product<2048><<<blocks, 512>>>(parts, parts + N * T,
+        fft_local_product<F, 2048><<<blocks, 512>>>(parts, parts + N * T,
             k, i, t.roots_table_lv1, t.local_roots(), N, t.inv2n_table + k, depth, 0, t.local_mask());
     while (count) {
         const int levels = radix_levels[--count];
         if (levels == 8) {
             const size_t blocks = min((size_t)65536, (size_t)N << (k - 12));
             if (i == 8)
-                fft_radix256<true, false, false, true><<<blocks, dim3(16, 32)>>>(
+                fft_radix256<F, true, false, false, true><<<blocks, dim3(16, 32), 49152>>>(
                     parts, k, i - 1, t.roots_table_lv1, t.roots_table_lv2, N,
                     nullptr, nullptr, wrap - 1);
             else
-                fft_radix256<true><<<blocks, dim3(16, 32)>>>(
+                fft_radix256<F, true><<<blocks, dim3(16, 32), 49152>>>(
                     parts, k, i - 1, t.roots_table_lv1, t.roots_table_lv2, N);
         } else if (levels == 5) {
-            fft_level_backward_radix32<<<min((size_t)65536, (size_t)N << (k - 10)), dim3(32, 8)>>>(
+            fft_level_backward_radix32<F><<<min((size_t)65536, (size_t)N << (k - 10)), dim3(32, 8)>>>(
                 parts, k, i - 1, t.roots_table_lv1, t.roots_table_lv2, N);
         } else {
-            fft_level_backward_radix16<<<min((size_t)65536, (size_t)N << (k - 10)), 64>>>(
+            fft_level_backward_radix16<F><<<min((size_t)65536, (size_t)N << (k - 10)), 64>>>(
                 parts, k, i - 1, t.roots_table_lv1, t.roots_table_lv2, N);
         }
         i -= levels;
     }
 }
 
+template<class F>
 __global__ void emit_unwrapped_tail(const uint3 *tail, int tail_k, uint32_t wrap,
     uint32_t *ret, uint32_t *workspace, uint32_t N, int k, size_t L, uint32_t sr) {
     size_t padded = ((size_t)wrap + 31) & ~(size_t)31;
@@ -2063,6 +2098,7 @@ __global__ void emit_unwrapped_tail(const uint3 *tail, int tail_k, uint32_t wrap
         size_t row=j/padded;
         uint32_t i=j%padded;
         uint3 v=i+1<wrap?tail[(row<<tail_k)+wrap-2-i]:make_uint3(0,0,0);
+        v = F::output(v);
         uint32_t py=__shfl_up_sync(0xffffffffu,v.y,1);
         uint32_t pz=__shfl_up_sync(0xffffffffu,v.z,1);
         uint32_t ppz=__shfl_up_sync(0xffffffffu,v.z,2);
@@ -2080,59 +2116,63 @@ __global__ void emit_unwrapped_tail(const uint3 *tail, int tail_k, uint32_t wrap
     }
 }
 
+template<class F>
 __global__ void fill_broadcast(const uint32_t *B, uint32_t L_b, uint3 *parts, uint32_t K) {
     for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < K; i += blockDim.x * gridDim.x)
-        parts[i] = make_uint3(i < L_b ? B[i] : 0, 0, 0);
+        parts[i] = F::input(i < L_b ? B[i] : 0);
 }
 
 // A broadcast multiplier is transformed once and kept outside the per-batch scratch.
+template<class F>
 static void forward_broadcast(uint32_t *B, uint32_t L_b, uint3 *parts,
     int k, NTTPrecomputedTables tables, uint32_t N = 1, uint32_t stride_B = 0) {
-    if (k <= 12) fill_broadcast<<<((1u << k) + 255) / 256, 256>>>(B, L_b, parts, 1u << k);
+    if (k <= 12) fill_broadcast<F><<<((1u << k) + 255) / 256, 256>>>(B, L_b, parts, 1u << k);
     for (int i = 0; i < k;) {
-        const int op = forward_schedule_op(k, i);
+        const int op = tables.finish256 && ((k >= 16 && k <= 20) || (k >= 24 && k <= 28))
+            ? (k - i > 12 ? FFT_SCHEDULE_RADIX256 : FFT_SCHEDULE_LOCAL)
+            : forward_schedule_op(k, i);
         if (op == FFT_SCHEDULE_LOCAL) {
             const int local = 1 << (k - i);
             const int blocks = min((size_t)N << i, (size_t)65536);
             if (local <= 1024)
-                fft_level_forward_final<1024><<<blocks, min(local / 2, 256)>>>(
+                fft_level_forward_final<F, 1024><<<blocks, min(local / 4, 256)>>>(
                     parts, k, i, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             else if (local <= 2048)
-                fft_level_forward_final<2048><<<blocks, 256>>>(
+                fft_level_forward_final<F, 2048><<<blocks, 256>>>(
                     parts, k, i, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             else
-                fft_level_forward_final<4096><<<blocks, 512>>>(
+                fft_level_forward_final<F, 4096><<<blocks, 512>>>(
                     parts, k, i, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             break;
         }
         if (op == FFT_SCHEDULE_RADIX256) {
             const int blocks = min((size_t)N << (k - 11), (size_t)65536);
             if (i == 0)
-                fft_radix256<false, true><<<blocks, dim3(16, 32)>>>(
+                fft_radix256<F, false, true><<<blocks, dim3(16, 32), 49152>>>(
                     parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2, N,
                     B, B, L_b, L_b, stride_B, stride_B, true);
             else
-                fft_radix256<false><<<blocks, dim3(16, 32)>>>(
+                fft_radix256<F, false><<<blocks, dim3(16, 32), 49152>>>(
                     parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2, N);
             i += 8;
         } else if (op == FFT_SCHEDULE_RADIX32) {
             const int blocks = min((size_t)N << (k - 9), (size_t)65536);
             if (i == 0)
-                fft_level_forward_radix32_initial<<<blocks, dim3(32, 8)>>>(
+                fft_level_forward_radix32_initial<F><<<blocks, dim3(32, 8)>>>(
                     B, B, parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                     N, L_b, L_b, stride_B, stride_B, true);
             else
-                fft_level_forward_radix32<<<blocks, dim3(32, 8)>>>(
+                fft_level_forward_radix32<F><<<blocks, dim3(32, 8)>>>(
                     parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2, N);
             i += 5;
         } else {
             const int blocks = min((size_t)N << (k - 9), (size_t)65536);
             if (i == 0)
-                fft_level_forward_radix16_initial<<<blocks, 64>>>(
+                fft_level_forward_radix16_initial<F><<<blocks, 64>>>(
                     B, B, parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                     N, L_b, L_b, stride_B, stride_B, true);
             else
-                fft_level_forward_radix16<<<blocks, 64>>>(
+                fft_level_forward_radix16<F><<<blocks, 64>>>(
                     parts, k, i, tables.roots_table_lv1, tables.roots_table_lv2, N);
             i += 4;
         }
@@ -2157,6 +2197,7 @@ static size_t cached_scratch_size(uint32_t N, uint32_t La, uint32_t Lb) {
     return (size_t)N * (K + 2*T) * sizeof(uint3) + cached_carry_bytes(N, k, L);
 }
 
+template<class F>
 static void batch_mul_ntt_impl(
     uint32_t * A,
     uint32_t * B,
@@ -2189,36 +2230,36 @@ static void batch_mul_ntt_impl(
     if (k >= 6 && k <= 11 && stride_B == 0 && N_total > 1 &&
         !std::getenv("GPUPI_OLD_SMALL_BROADCAST")) {
         uint3 *cached = reinterpret_cast<uint3 *>(workspace);
-        forward_broadcast(B, L_b, cached, k, tables);
+        forward_broadcast<F>(B, L_b, cached, k, tables);
         if (k <= 9)
-            mul_fft_local<512, true><<<min(N_total, 65536), (1 << k) / 2>>>(
+            mul_fft_local<F, 512, true><<<min(N_total, 65536), (1 << k) / 2>>>(
                 A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k,
                 N_total, L_a, L_b, stride_A, stride_B, stride_ret, k, cached);
         else if (k == 10)
-            mul_fft_local<1024, true><<<min(N_total, 65536), 256>>>(
+            mul_fft_local<F, 1024, true><<<min(N_total, 65536), 256>>>(
                 A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k,
                 N_total, L_a, L_b, stride_A, stride_B, stride_ret, k, cached);
         else
-            mul_fft_local<2048, true><<<min(N_total, 65536), 512>>>(
+            mul_fft_local<F, 2048, true><<<min(N_total, 65536), 512>>>(
                 A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k,
                 N_total, L_a, L_b, stride_A, stride_B, stride_ret, k, cached);
         return;
     }
 
     if (k <= 9){
-        mul_fft_local<512><<<min(N_total, 65536), max(1, (1 << k) >> 1)>>>(
+        mul_fft_local<F, 512><<<min(N_total, 65536), max(1, (1 << k) >> 1)>>>(
             A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k, N_total, L_a, L_b, stride_A, stride_B, stride_ret, k
         );
         return;
     }
     if (k == 10){
-        mul_fft_local<1024><<<min(N_total, 65536), 256>>>(
+        mul_fft_local<F, 1024><<<min(N_total, 65536), 256>>>(
             A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k, N_total, L_a, L_b, stride_A, stride_B, stride_ret, k
         );
         return;
     }
     if (k == 11){
-        mul_fft_local<2048><<<min(N_total, 65536), 512>>>(
+        mul_fft_local<F, 2048><<<min(N_total, 65536), 512>>>(
             A, B, ret, tables.roots_table_lv2, tables.inv2n_table + k, N_total, L_a, L_b, stride_A, stride_B, stride_ret, k
         );
         return;
@@ -2227,7 +2268,7 @@ static void batch_mul_ntt_impl(
     uint32_t N_batch = get_N_max(N_total, L_a, L_b);
 
     if (k == 12){
-        mul_fft_local_spill<4096><<<N_batch, 512>>>(
+        mul_fft_local_spill<F, 4096><<<N_batch, 512>>>(
             A, B, ret, reinterpret_cast<uint3 *>(workspace), tables.roots_table_lv2, tables.inv2n_table + k, N_total, L_a, L_b, stride_A, stride_B, stride_ret, k
         );
         return;
@@ -2243,7 +2284,7 @@ static void batch_mul_ntt_impl(
     if (broadcast) {
         broadcast_parts = reinterpret_cast<uint3 *>(workspace) +
             batch_mul_ntt_workspace_size(N_total, L_a, L_b) / sizeof(uint3) - K;
-        forward_broadcast(B, L_b, broadcast_parts, k, tables);
+        forward_broadcast<F>(B, L_b, broadcast_parts, k, tables);
     }
     for (uint32_t ni = 0; ni < N_total; ni += N_batch){
         uint32_t N = min(N_total - ni, N_batch);
@@ -2252,15 +2293,20 @@ static void batch_mul_ntt_impl(
         uint3 * parts_b = reinterpret_cast<uint3 *>(workspace + (((size_t)N) << k) * 3);
         uint3 *tail = wrap ? parts_b + (cached_b
             ? cached_carry_bytes(N, k, L) / sizeof(uint3) : (size_t)N * K) : nullptr;
-        if (wrap) compute_reverse_tail(A, B, tail, N, L_a, L_b, stride_A, stride_B, wrap, tail_k, tables);
-        const int i0 = backward_schedule_local_start(k);
+        if (wrap) compute_reverse_tail<F>(A, B, tail, N, L_a, L_b, stride_A, stride_B, wrap, tail_k, tables);
+        // Match the forward and inverse tile boundaries. The last eight
+        // inverse levels include CRT reconstruction and the first carry pass.
+        const bool finish256 = tables.finish256 && k >= 16 && k <= 28;
+        const int i0 = finish256 ? (k <= 20 ? 8 : k <= 23 ? 13 : 16) : backward_schedule_local_start(k);
         const uint3 *local_roots = tables.local_roots();
         const uint32_t mask = tables.local_mask();
         bool fused_product = false;
         bool fused_backward = false;
 
         for (int i = 0; i < k; ){
-            int schedule_op = forward_schedule_op(k, i, cached);
+            int schedule_op = finish256 ? (i >= i0 ? FFT_SCHEDULE_LOCAL :
+                (i == 0 && i0 == 13 ? FFT_SCHEDULE_RADIX32 : FFT_SCHEDULE_RADIX256))
+                                        : forward_schedule_op(k, i, cached);
             if (schedule_op == FFT_SCHEDULE_LOCAL){
                 int local_size = 1 << (k - i);
                 if (local_size <= 2048 || cached || square) {
@@ -2271,39 +2317,39 @@ static void batch_mul_ntt_impl(
                     // A null multiplier squares the transformed input in registers.
                     const uint3 *multiplier = broadcast ? broadcast_parts : cached_b;
                     if (local_size <= 1024) {
-                        const int threads = min(local_size / 2, 256);
+                        const int threads = min(local_size / 4, 256);
                         if (summand)
-                            fft_local_product<1024, true, true><<<blocks, threads>>>(
+                            fft_local_product<F, 1024, true, true><<<blocks, threads>>>(
                                 parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, cache_stride, mask, summand);
                         else if (cached || square)
-                            fft_local_product<1024, true><<<blocks, threads>>>(
+                            fft_local_product<F, 1024, true><<<blocks, threads>>>(
                                 parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, cache_stride, mask);
                         else
-                            fft_local_product<1024><<<blocks, threads>>>(
+                            fft_local_product<F, 1024><<<blocks, threads>>>(
                                 parts_a, parts_b, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, 0, mask);
                     } else if (local_size <= 2048) {
                         if (summand)
-                            fft_local_product<2048, true, true><<<blocks, 512>>>(
+                            fft_local_product<F, 2048, true, true><<<blocks, 512>>>(
                                 parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, cache_stride, mask, summand);
                         else if (cached || square)
-                            fft_local_product<2048, true><<<blocks, 512>>>(
+                            fft_local_product<F, 2048, true><<<blocks, 512>>>(
                                 parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, cache_stride, mask);
                         else
-                            fft_local_product<2048><<<blocks, 512>>>(
+                            fft_local_product<F, 2048><<<blocks, 512>>>(
                                 parts_a, parts_b, k, i, tables.roots_table_lv1, local_roots,
                                 N, tables.inv2n_table + k, levels, 0, mask);
                     } else {
                         if (summand)
-                            fft_local_product<4096, true, true><<<blocks, 512>>>(
+                            fft_local_product<F, 4096, true, true><<<blocks, 512>>>(
                             parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                             N, tables.inv2n_table + k, levels, cache_stride, mask, summand);
                         else
-                            fft_local_product<4096, true><<<blocks, 512>>>(
+                            fft_local_product<F, 4096, true><<<blocks, 512>>>(
                             parts_a, multiplier, k, i, tables.roots_table_lv1, local_roots,
                             N, tables.inv2n_table + k, levels, cache_stride, mask);
                     }
@@ -2311,15 +2357,15 @@ static void batch_mul_ntt_impl(
                 }
                 int num_blocks = min((((size_t)forward_N) << i), (size_t)65536);
                 if (k - i <= 10){
-                    fft_level_forward_final<1024><<<num_blocks, min(local_size >> 1, 256)>>>(
+                    fft_level_forward_final<F, 1024><<<num_blocks, min(local_size >> 2, 256)>>>(
                         parts_a,
                         k, i, tables.roots_table_lv1, tables.local_roots(), forward_N, tables.local_mask());
                 }else if (k - i == 11){
-                    fft_level_forward_final<2048><<<num_blocks, min(local_size >> 1, 256)>>>(
+                    fft_level_forward_final<F, 2048><<<num_blocks, min(local_size >> 2, 256)>>>(
                         parts_a,
                         k, i, tables.roots_table_lv1, tables.local_roots(), forward_N, tables.local_mask());
                 }else{
-                    fft_level_forward_final<4096><<<num_blocks, min(local_size >> 1, 512)>>>(
+                    fft_level_forward_final<F, 4096><<<num_blocks, min(local_size >> 1, 512)>>>(
                         parts_a,
                         k, i, tables.roots_table_lv1, tables.local_roots(), forward_N, tables.local_mask());
                 }
@@ -2328,13 +2374,13 @@ static void batch_mul_ntt_impl(
                 if (schedule_op == FFT_SCHEDULE_RADIX256){
                     int num_blocks = min(((size_t)N) << (k - 11), (size_t)65536);
                     if (i != 0){
-                        fft_radix256<false><<<num_blocks, dim3(16, 32)>>>(
+                        fft_radix256<F, false><<<num_blocks, dim3(16, 32), 49152>>>(
                             parts_a, // parts_b must be adjacent to it
                             k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                             forward_N
                         );
                     }else{
-                        fft_radix256<false, true><<<num_blocks, dim3(16, 32)>>>(
+                        fft_radix256<F, false, true><<<num_blocks, dim3(16, 32), 49152>>>(
                             parts_a, k, i, tables.roots_table_lv1, tables.roots_table_lv2, forward_N,
                             A, B, L_a, L_b, stride_A, stride_B, square || cached);
                     }
@@ -2342,14 +2388,14 @@ static void batch_mul_ntt_impl(
                 }else if (schedule_op == FFT_SCHEDULE_RADIX32){
                     int num_blocks = min(((size_t)N) << (k - 9), (size_t)65536);
                     if (i != 0){
-                        fft_level_forward_radix32<<<num_blocks, dim3(32, 8, 1)>>>(
+                        fft_level_forward_radix32<F><<<num_blocks, dim3(32, 8, 1)>>>(
                             parts_a, // parts_b must be adjacent to it
                             k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                             forward_N
                         );
                         
                     }else{
-                        fft_level_forward_radix32_initial<<<num_blocks, dim3(32, 8, 1)>>>(
+                        fft_level_forward_radix32_initial<F><<<num_blocks, dim3(32, 8, 1)>>>(
                             A, B,
                             parts_a,
                             k, i, tables.roots_table_lv1, tables.roots_table_lv2,
@@ -2360,13 +2406,13 @@ static void batch_mul_ntt_impl(
                 }else{
                     int num_blocks = min(((size_t)N) << (k - 9), (size_t)65536);
                     if (i != 0){
-                        fft_level_forward_radix16<<<num_blocks, 64>>>(
+                        fft_level_forward_radix16<F><<<num_blocks, 64>>>(
                             parts_a,
                             k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                             forward_N
                         );
                     }else{
-                        fft_level_forward_radix16_initial<<<num_blocks, 64>>>(
+                        fft_level_forward_radix16_initial<F><<<num_blocks, 64>>>(
                             A, B,
                             parts_a,
                             k, i, tables.roots_table_lv1, tables.roots_table_lv2,
@@ -2383,37 +2429,45 @@ static void batch_mul_ntt_impl(
             const int threads_per_block = 512;
             int num_blocks = min(((((size_t)N) << k) + threads_per_block - 1) / threads_per_block, (size_t)65536);
             if (cached_b)
-                pointwise_mul<<<num_blocks, threads_per_block>>>(parts_a, cached_b, (size_t)N * K, tables.inv2n_table + k,k);
+                pointwise_mul<F><<<num_blocks, threads_per_block>>>(parts_a, cached_b, (size_t)N * K, tables.inv2n_table + k,k);
             else if (broadcast)
-                pointwise_mul_broadcast<<<num_blocks, threads_per_block>>>(parts_a, broadcast_parts, (size_t)N * K, K, tables.inv2n_table + k,k);
+                pointwise_mul_broadcast<F><<<num_blocks, threads_per_block>>>(parts_a, broadcast_parts, (size_t)N * K, K, tables.inv2n_table + k,k);
             else
-                pointwise_mul<<<num_blocks, threads_per_block>>>(parts_a, square ? parts_a : parts_b, ((size_t)N) << k, tables.inv2n_table + k,k);
+                pointwise_mul<F><<<num_blocks, threads_per_block>>>(parts_a, square ? parts_a : parts_b, ((size_t)N) << k, tables.inv2n_table + k,k);
         }
         
         if (!fused_backward){
             int num_blocks = min((((size_t)N) << (i0 + 1)), (size_t)65536);
             int local_size = 1 << (k - i0);
             if (local_size <= 1024){
-                fft_level_backward_final<1024><<<num_blocks, min(local_size >> 1, 256)>>>(
+                fft_level_backward_final<F, 1024><<<num_blocks, min(local_size >> 2, 256)>>>(
                     parts_a,
                     k, i0, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             }else if (local_size == 2048){
-                fft_level_backward_final<2048><<<num_blocks, min(local_size >> 1, 256)>>>(
+                fft_level_backward_final<F, 2048><<<num_blocks, min(local_size >> 2, 256)>>>(
                     parts_a,
                     k, i0, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             }else{
-                fft_level_backward_final<4096><<<num_blocks, min(local_size >> 1, 512)>>>(
+                fft_level_backward_final<F, 4096><<<num_blocks, min(local_size >> 1, 512)>>>(
                     parts_a,
                     k, i0, tables.roots_table_lv1, tables.local_roots(), N, tables.local_mask());
             }
         }
 
         for (int i = i0 - 1; i >= 0; ){
-            int schedule_op = backward_schedule_op(k, i);
+            if (finish256 && i == 7) {
+                fft_radix256<F, true, false, false, false, true><<<min((size_t)65536, (size_t)N << (k-13)), dim3(32, 32), 98304>>>(
+                    parts_a, k, i, tables.roots_table_lv1, tables.roots_table_lv2, N,
+                    nullptr, nullptr, L, 0, stride_ret, 0, false, ret,
+                    reinterpret_cast<uint32_t *>(parts_b), tail, tail_k, wrap);
+                break;
+            }
+            int schedule_op = finish256 ? (i == 12 ? FFT_SCHEDULE_RADIX32 : FFT_SCHEDULE_RADIX256)
+                                        : backward_schedule_op(k, i);
             if (schedule_op == FFT_SCHEDULE_RADIX256){
                 const int threads_per_block = 16;
                 int num_blocks = min(((((size_t)N) << (k - 8)) + threads_per_block - 1) / threads_per_block, (size_t)65536);
-                fft_radix256<true><<<num_blocks, dim3(16, 32)>>>(
+                fft_radix256<F, true><<<num_blocks, dim3(16, 32), 49152>>>(
                     parts_a,
                     k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                     N
@@ -2422,7 +2476,7 @@ static void batch_mul_ntt_impl(
             }else if (schedule_op == FFT_SCHEDULE_RADIX32){
                 const int threads_per_block = 32;
                 int num_blocks = min(((((size_t)N) << (k - 5)) + threads_per_block - 1) / threads_per_block, (size_t)65536);
-                fft_level_backward_radix32<<<num_blocks, dim3(32, 8, 1)>>>(
+                fft_level_backward_radix32<F><<<num_blocks, dim3(32, 8, 1)>>>(
                     parts_a,
                     k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                     N
@@ -2431,7 +2485,7 @@ static void batch_mul_ntt_impl(
             }else if (schedule_op == FFT_SCHEDULE_RADIX32_INITIAL){
                 const int threads_per_block = 32;
                 int num_blocks = min(((((size_t)N) << (k - 5)) + threads_per_block - 1) / threads_per_block, (size_t)65536);
-                fft_level_backward_radix32_initial<<<num_blocks, dim3(32, 8, 1)>>>(
+                fft_level_backward_radix32_initial<F><<<num_blocks, dim3(32, 8, 1)>>>(
                     parts_a, k, ret, reinterpret_cast<uint32_t*>(parts_b),
                     tables.roots_table_lv2,
                     N, L, stride_ret, tail, tail_k, wrap
@@ -2442,14 +2496,14 @@ static void batch_mul_ntt_impl(
                 int num_blocks = min(((((size_t)N) << (k - 4)) + threads_per_block - 1) / threads_per_block, (size_t)65536);
                 if (schedule_op == FFT_SCHEDULE_RADIX16 ||
                     (schedule_op == FFT_SCHEDULE_RADIX16_INITIAL && K == 8192)){
-                    fft_level_backward_radix16<<<num_blocks, threads_per_block>>>(
+                    fft_level_backward_radix16<F><<<num_blocks, threads_per_block>>>(
                         parts_a,
                         k, i, tables.roots_table_lv1, tables.roots_table_lv2,
                         N
                     );
                     i -= 4;
                 }else{
-                    fft_level_backward_radix16_initial<<<num_blocks, threads_per_block>>>(
+                    fft_level_backward_radix16_initial<F><<<num_blocks, threads_per_block>>>(
                         parts_a, k, ret, reinterpret_cast<uint32_t*>(parts_b),
                         tables.roots_table_lv2,
                         N, L, stride_ret, tail, tail_k, wrap
@@ -2461,14 +2515,14 @@ static void batch_mul_ntt_impl(
 
         if (wrap) {
             size_t count=(size_t)N*((wrap+31u)&~31u);
-            emit_unwrapped_tail<<<min((size_t)65535,(count+255)/256),256>>>(
+            emit_unwrapped_tail<F><<<min((size_t)65535,(count+255)/256),256>>>(
                 tail,tail_k,wrap,ret,reinterpret_cast<uint32_t*>(parts_b),N,k,L,stride_ret);
         }
 
         if (K == 8192){
             int threads_per_block = min(L>>1, (size_t)1024);
             int num_blocks = min(N, 65536);
-            add3_single_block<<<num_blocks, dim3(32, (threads_per_block + 31) / 32, 1)>>>(parts_a, ret, N, k, L, stride_ret);
+            add3_single_block<F><<<num_blocks, dim3(32, (threads_per_block + 31) / 32, 1)>>>(parts_a, ret, N, k, L, stride_ret);
         }else{
             if (N >= 85){
                 int threads_per_block = min(L>>1, (size_t)1024);
@@ -2504,7 +2558,10 @@ static void batch_mul_ntt_impl(
 void batch_mul_ntt(uint32_t *A, uint32_t *B, uint32_t *ret, uint32_t *workspace,
     NTTPrecomputedTables tables, uint32_t N, uint32_t La, uint32_t Lb,
     uint32_t sa, uint32_t sb, uint32_t sr) {
-    batch_mul_ntt_impl(A, B, ret, workspace, tables, N, La, Lb, sa, sb, sr);
+    if (use_crt(tables, (size_t)La + Lb))
+        batch_mul_ntt_impl<CRT>(A, B, ret, workspace, tables.crt_tables(), N, La, Lb, sa, sb, sr);
+    else
+        batch_mul_ntt_impl<Wide>(A, B, ret, workspace, tables, N, La, Lb, sa, sb, sr);
 }
 
 size_t batch_mul_ntt_workspace_size(uint32_t N, uint32_t L_a, uint32_t L_b){
@@ -2563,7 +2620,8 @@ size_t batch_mul_ntt_shared_b_workspace_size(uint32_t N, uint32_t La, uint32_t L
                cached_scratch_size(nb, Lc, Lb)) + (size_t)nb * K * sizeof(uint3);
 }
 
-void batch_mul_ntt_shared_b(NTTProduct a, NTTProduct c, uint32_t *B, uint32_t Lb,
+template<class F>
+static void shared_impl(NTTProduct a, NTTProduct c, uint32_t *B, uint32_t Lb,
     uint32_t sb, uint32_t N, uint32_t *workspace, NTTPrecomputedTables tables) {
     size_t K = shared_transform_size(a.length, c.length, Lb);
     uint32_t nb = shared_batch_size(N, a.length, c.length, Lb, K);
@@ -2574,18 +2632,19 @@ void batch_mul_ntt_shared_b(NTTProduct a, NTTProduct c, uint32_t *B, uint32_t Lb
     for (uint32_t offset = 0; offset < N; offset += nb) {
         uint32_t rows = min(nb, N - offset);
         uint32_t *b = B + (size_t)offset * sb;
-        forward_broadcast(b, Lb, cache, k, tables, rows, sb);
+        forward_broadcast<F>(b, Lb, cache, k, tables, rows, sb);
         for (NTTProduct x : {a, c})
-            batch_mul_ntt_impl(x.input + (size_t)offset * x.stride_input, b,
+            batch_mul_ntt_impl<F>(x.input + (size_t)offset * x.stride_input, b,
                 x.output + (size_t)offset * x.stride_output, workspace, tables,
                 rows, x.length, Lb, x.stride_input, sb, x.stride_output, cache, K);
     }
 }
 
+template<class F>
 __global__ void spectrum_product(uint3 *a, const uint3 *b, size_t n) {
     for (size_t j = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
          j < n; j += (size_t)blockDim.x * gridDim.x)
-        a[j] = mul_mod(a[j], b[j]);
+        a[j] = F::mul(a[j], b[j]);
 }
 
 static size_t merge_transform_size(uint32_t length) {
@@ -2611,7 +2670,8 @@ size_t batch_ntt_merge_workspace(BatchMPArray po, BatchMPArray qo, BatchMPArray 
            max(aux, nb * K * sizeof(uint3) + cached_carry_bytes(nb, k, ro.length));
 }
 
-void batch_ntt_merge(BatchMPArray p, BatchMPArray q, BatchMPArray r,
+template<class F>
+static void merge_impl(BatchMPArray p, BatchMPArray q, BatchMPArray r,
     BatchMPArray shifted, BatchMPArray po, BatchMPArray qo, BatchMPArray ro,
     uint32_t *workspace, size_t bytes, NTTPrecomputedTables tables) {
     const size_t K = merge_transform_size(ro.length);
@@ -2627,16 +2687,43 @@ void batch_ntt_merge(BatchMPArray p, BatchMPArray q, BatchMPArray r,
         auto *qe = q.data + (size_t)2 * row * q.stride;
         auto *pe = p.data + (size_t)2 * row * p.stride;
         auto *right_r = r.data + ((size_t)2 * row + 1) * r.stride;
-        forward_broadcast(qe + q.stride, q.length, cache, k, tables, count, 2 * q.stride);
-        batch_mul_ntt_impl(qe, qe + q.stride, at(qo), workspace, tables, count,
+        forward_broadcast<F>(qe + q.stride, q.length, cache, k, tables, count, 2 * q.stride);
+        batch_mul_ntt_impl<F>(qe, qe + q.stride, at(qo), workspace, tables, count,
             q.length, q.length, 2 * q.stride, 2 * q.stride, qo.stride, cache, K);
-        forward_broadcast(at(shifted), shifted.length, sum, k, tables, count, shifted.stride);
-        spectrum_product<<<min((size_t)65535, (count * K + 255) / 256), 256>>>(sum, cache, count * K);
-        forward_broadcast(pe, p.length, cache, k, tables, count, 2 * p.stride);
+        forward_broadcast<F>(at(shifted), shifted.length, sum, k, tables, count, shifted.stride);
+        spectrum_product<F><<<min((size_t)65535, (count * K + 255) / 256), 256>>>(sum, cache, count * K);
+        forward_broadcast<F>(pe, p.length, cache, k, tables, count, 2 * p.stride);
         const uint32_t pp = min(count, po.batch_size - row);
-        if (pp) batch_mul_ntt_impl(pe + p.stride, pe, at(po), workspace, tables, pp,
+        if (pp) batch_mul_ntt_impl<F>(pe + p.stride, pe, at(po), workspace, tables, pp,
             p.length, p.length, 2 * p.stride, 2 * p.stride, po.stride, cache, K);
-        batch_mul_ntt_impl(right_r, pe, at(ro), workspace, tables, count,
+        batch_mul_ntt_impl<F>(right_r, pe, at(ro), workspace, tables, count,
             r.length, p.length, 2 * r.stride, 2 * p.stride, ro.stride, cache, K, sum, ro.length);
     }
+}
+
+void batch_mul_ntt_shared_b(NTTProduct a, NTTProduct c, uint32_t *B, uint32_t Lb,
+    uint32_t sb, uint32_t N, uint32_t *workspace, NTTPrecomputedTables tables) {
+    if (use_crt(tables, (size_t)max(a.length,c.length) + Lb))
+        shared_impl<CRT>(a,c,B,Lb,sb,N,workspace,tables.crt_tables());
+    else
+        shared_impl<Wide>(a,c,B,Lb,sb,N,workspace,tables);
+}
+
+void batch_ntt_merge(BatchMPArray p, BatchMPArray q, BatchMPArray r,
+    BatchMPArray shifted, BatchMPArray po, BatchMPArray qo, BatchMPArray ro,
+    uint32_t *workspace, size_t bytes, NTTPrecomputedTables tables) {
+    if (use_crt(tables, ro.length))
+        merge_impl<CRT>(p,q,r,shifted,po,qo,ro,workspace,bytes,tables.crt_tables());
+    else
+        merge_impl<Wide>(p,q,r,shifted,po,qo,ro,workspace,bytes,tables);
+}
+
+void batch_mul_ntt_tile(uint32_t *x, uint32_t nx, uint32_t *y, uint32_t ny,
+    uint32_t *out, uint32_t tile, bool first, uint32_t *workspace, NTTPrecomputedTables tables) {
+    const int k = __builtin_ctz(tile) + 1;
+    const size_t scratch = cached_scratch_size(1, tile, tile);
+    auto *cache = reinterpret_cast<uint3 *>(reinterpret_cast<char *>(workspace) + scratch);
+    if (first) forward_broadcast<Wide>(x, nx, cache, k, tables);
+    batch_mul_ntt_impl<Wide>(y, x, out, workspace, tables, 1, ny, nx,
+        ny, nx, nx + ny, cache, 2 * tile);
 }

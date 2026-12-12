@@ -473,5 +473,172 @@
       "2500000000": "5753752acbbf07c3414331c3b9121b16dd910e426a5eb014d0b8f31a78da4059",
       "5000000000": "435c9b2f0794ae48141c831500c2aa7f4464e68823916012e7128df27cfe0a72"
     }
+  },
+  "rtx_5090_2026_12_12": {
+    "gpu": "NVIDIA GeForce RTX 5090, 32 GB",
+    "driver": "610.88",
+    "compiler": "CUDA 13.1, nvcc V13.1.115, default -O3",
+    "method": "One warmup and three measured serial processes per size using benchmark_pi.py. Times include computation and decimal conversion. Full-output verification ran separately.",
+    "benchmarks": [
+      {
+        "digits": 250000000,
+        "times_ms": [
+          557.116,
+          557.945,
+          555.877
+        ],
+        "median_ms": 557.116,
+        "best_ms": 555.877,
+        "worst_ms": 557.945,
+        "warmup_ms": 564.056
+      },
+      {
+        "digits": 500000000,
+        "times_ms": [
+          1164.733,
+          1171.016,
+          1176.536
+        ],
+        "median_ms": 1171.016,
+        "best_ms": 1164.733,
+        "worst_ms": 1176.536,
+        "warmup_ms": 1180.797
+      },
+      {
+        "digits": 1000000000,
+        "times_ms": [
+          2475.838,
+          2477.351,
+          2464.162
+        ],
+        "median_ms": 2475.838,
+        "best_ms": 2464.162,
+        "worst_ms": 2477.351,
+        "warmup_ms": 2466.887
+      },
+      {
+        "digits": 2500000000,
+        "times_ms": [
+          7741.77,
+          7747.254,
+          7741.031
+        ],
+        "median_ms": 7741.77,
+        "best_ms": 7741.031,
+        "worst_ms": 7747.254,
+        "warmup_ms": 7721.218
+      },
+      {
+        "digits": 5000000000,
+        "times_ms": [
+          19583.338,
+          19579.59,
+          19597.369
+        ],
+        "median_ms": 19583.338,
+        "best_ms": 19579.59,
+        "worst_ms": 19597.369,
+        "warmup_ms": 19686.037
+      }
+    ],
+    "full_fractional_sha256": {
+      "1000000000": "ef0a513ee398d5dbe1ed6994c222e03a16fcfe91f5de685691953d35961798e5",
+      "250000000": "d9b4701475800edd6dd253d5982f25a51518a97f9726e90cfbc0cffef285bb9c",
+      "500000000": "2a4a5820f829459431391bdacf8f99211af63bcc2df7010dd5f55b43dcc41466",
+      "2500000000": "5753752acbbf07c3414331c3b9121b16dd910e426a5eb014d0b8f31a78da4059",
+      "5000000000": "435c9b2f0794ae48141c831500c2aa7f4464e68823916012e7128df27cfe0a72"
+    },
+    "baseline_recheck": {
+      "commit": "de4c172",
+      "warmup_ms": 2621.45,
+      "digits": 1000000000,
+      "times_ms": [
+        2623.682,
+        2615.249,
+        2621.139
+      ],
+      "median_ms": 2621.139,
+      "best_ms": 2615.249,
+      "worst_ms": 2623.682
+    },
+    "verification": "1B, 2.5B and 5B matched the November reference hashes. 250M and 500M matched prefixes of the verified 1B output."
+  },
+  "rtx_5090_2026_12_12_crt": {
+    "gpu": "NVIDIA GeForce RTX 5090, 32 GB",
+    "driver": "610.88",
+    "compiler": "CUDA 13.1, nvcc V13.1.115, default -O3",
+    "method": "One warmup and three measured serial processes per size using benchmark_pi.py. Times include computation and decimal conversion. Full-output verification ran separately.",
+    "verification": "1B, 2.5B and 5B matched the November reference hashes. 250M and 500M matched prefixes of the verified 1B output. 750M and 1.2B matched the corresponding prefixes of a separately verified 2.5B run.",
+    "full_fractional_sha256": {
+      "1000000000": "ef0a513ee398d5dbe1ed6994c222e03a16fcfe91f5de685691953d35961798e5",
+      "250000000": "d9b4701475800edd6dd253d5982f25a51518a97f9726e90cfbc0cffef285bb9c",
+      "500000000": "2a4a5820f829459431391bdacf8f99211af63bcc2df7010dd5f55b43dcc41466",
+      "2500000000": "5753752acbbf07c3414331c3b9121b16dd910e426a5eb014d0b8f31a78da4059",
+      "5000000000": "435c9b2f0794ae48141c831500c2aa7f4464e68823916012e7128df27cfe0a72",
+      "750000000": "e061f15787b432ffcff021fd0b87ad2865a920050bf9370433168542dda877b9",
+      "1200000000": "a4d890601434d76635b4ffe03df643bdba71157d2ee58351f5cc1d9ae1efb088"
+    },
+    "benchmarks": [
+      {
+        "digits": 250000000,
+        "times_ms": [
+          520.607,
+          528.104,
+          521.929
+        ],
+        "median_ms": 521.929,
+        "best_ms": 520.607,
+        "worst_ms": 528.104,
+        "warmup_ms": 520.431
+      },
+      {
+        "digits": 500000000,
+        "times_ms": [
+          1089.165,
+          1085.162,
+          1082.033
+        ],
+        "median_ms": 1085.162,
+        "best_ms": 1082.033,
+        "worst_ms": 1089.165,
+        "warmup_ms": 1079.711
+      },
+      {
+        "digits": 1000000000,
+        "times_ms": [
+          2318.307,
+          2299.678,
+          2289.167
+        ],
+        "median_ms": 2299.678,
+        "best_ms": 2289.167,
+        "worst_ms": 2318.307,
+        "warmup_ms": 2290.417
+      },
+      {
+        "digits": 2500000000,
+        "times_ms": [
+          6553.154,
+          6545.089,
+          6536.976
+        ],
+        "median_ms": 6545.089,
+        "best_ms": 6536.976,
+        "worst_ms": 6553.154,
+        "warmup_ms": 6512.296
+      },
+      {
+        "digits": 5000000000,
+        "times_ms": [
+          15298.851,
+          15314.252,
+          15311.773
+        ],
+        "median_ms": 15311.773,
+        "best_ms": 15298.851,
+        "worst_ms": 15314.252,
+        "warmup_ms": 15309.315
+      }
+    ]
   }
 }

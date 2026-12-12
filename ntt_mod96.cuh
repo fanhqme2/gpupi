@@ -64,33 +64,40 @@ __device__ __forceinline__ uint3 mul_mod(uint3 a, uint3 b){
     uint32_t b0 = b.x, b1 = b.y, b2 = b.z;
 
 #ifndef GPUPI_OLD_MUL96
-    // Six-limb schoolbook product. Propagate carries through c5, including
-    // the carry created before accumulating the final diagonal product.
+    // Group non-overlapping 32x32 products into 64-bit pairs. Accumulate
+    // even and odd diagonals independently, then combine at a limb offset.
     uint32_t c0, c1, c2, c3, c4, c5;
     asm volatile (
-        "mul.lo.u32 %0, %6, %9;\n\t"
-        "mul.hi.u32 %1, %6, %9;\n\t"
-        "mad.lo.cc.u32 %1, %6, %10, %1;\n\t"
-        "madc.hi.u32 %2, %6, %10, 0;\n\t"
-        "mad.lo.cc.u32 %2, %6, %11, %2;\n\t"
-        "madc.hi.u32 %3, %6, %11, 0;\n\t"
-        "mad.lo.cc.u32 %1, %7, %9, %1;\n\t"
-        "madc.hi.cc.u32 %2, %7, %9, %2;\n\t"
-        "addc.u32 %3, %3, 0;\n\t"
-        "mad.lo.cc.u32 %2, %7, %10, %2;\n\t"
-        "madc.hi.cc.u32 %3, %7, %10, %3;\n\t"
-        "addc.u32 %4, 0, 0;\n\t"
-        "mad.lo.cc.u32 %3, %7, %11, %3;\n\t"
-        "madc.hi.u32 %4, %7, %11, %4;\n\t"
-        "mad.lo.cc.u32 %2, %8, %9, %2;\n\t"
-        "madc.hi.cc.u32 %3, %8, %9, %3;\n\t"
-        "addc.cc.u32 %4, %4, 0;\n\t"
-        "addc.u32 %5, 0, 0;\n\t"
-        "mad.lo.cc.u32 %3, %8, %10, %3;\n\t"
-        "madc.hi.cc.u32 %4, %8, %10, %4;\n\t"
-        "addc.u32 %5, %5, 0;\n\t"
-        "mad.lo.cc.u32 %4, %8, %11, %4;\n\t"
-        "madc.hi.u32 %5, %8, %11, %5;\n\t"
+        "{\n\t"
+        ".reg .u64 e0,e2,e4,o1,o3,t;\n\t"
+        ".reg .u32 u1,u2,u3,u4,u5;\n\t"
+        "mul.wide.u32 e0, %6, %9;\n\t"
+        "mul.wide.u32 e2, %6, %11;\n\t"
+        "mul.wide.u32 e4, %8, %11;\n\t"
+        "mul.wide.u32 o1, %6, %10;\n\t"
+        "mul.wide.u32 o3, %7, %11;\n\t"
+        "mul.wide.u32 t, %7, %9;\n\t"
+        "add.cc.u64 o1, o1, t;\n\t"
+        "mul.wide.u32 t, %8, %10;\n\t"
+        "addc.cc.u64 o3, o3, t;\n\t"
+        "addc.u32 u5, 0, 0;\n\t"
+        "mul.wide.u32 t, %7, %10;\n\t"
+        "add.cc.u64 e2, e2, t;\n\t"
+        "addc.u64 e4, e4, 0;\n\t"
+        "mul.wide.u32 t, %8, %9;\n\t"
+        "add.cc.u64 e2, e2, t;\n\t"
+        "addc.u64 e4, e4, 0;\n\t"
+        "mov.b64 {%0,%1}, e0;\n\t"
+        "mov.b64 {%2,%3}, e2;\n\t"
+        "mov.b64 {%4,%5}, e4;\n\t"
+        "mov.b64 {u1,u2}, o1;\n\t"
+        "mov.b64 {u3,u4}, o3;\n\t"
+        "add.cc.u32 %1, %1, u1;\n\t"
+        "addc.cc.u32 %2, %2, u2;\n\t"
+        "addc.cc.u32 %3, %3, u3;\n\t"
+        "addc.cc.u32 %4, %4, u4;\n\t"
+        "addc.u32 %5, %5, u5;\n\t"
+        "}\n\t"
         : "=&r"(c0), "=&r"(c1), "=&r"(c2), "=&r"(c3), "=&r"(c4), "=&r"(c5)
         : "r"(a0), "r"(a1), "r"(a2), "r"(b0), "r"(b1), "r"(b2));
 
@@ -132,8 +139,9 @@ __device__ __forceinline__ uint3 mul_mod(uint3 a, uint3 b){
     d3 = addc(d3, 0u);
 
     uint32_t ds0, ds1;
-    ds0 = sub_cc(0u, d3);
-    ds1 = subc(d3, 0u);
+    const uint64_t fold = (uint64_t)d3 * 0xffffffffu;
+    ds0 = (uint32_t)fold;
+    ds1 = fold >> 32;
 
     d0 = add_cc(d0, ds0);
     d1 = addc_cc(d1, ds1);
