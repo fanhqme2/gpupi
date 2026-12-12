@@ -21,13 +21,13 @@ The fastest configuration we measured used **one GPU through 250M**, **four GPUs
 | 50B | 160.301058 | 8 | [275.297](https://www.numberworld.org/y-cruncher/benchmarks/charts/50b.html) | 1.72× |
 | 100B | 512.309764 | 8 | [672.558](https://www.numberworld.org/y-cruncher/benchmarks/charts/100b.html) | 1.31× |
 
-**How to read the comparison.** Speedup is the listed y-cruncher time divided by the gpupi time. The [y-cruncher rankings](https://www.numberworld.org/y-cruncher/#Fastest) were checked on December 12, 2026. They cover different hardware and software versions. These ratios compare published times with our measurements and are not official y-cruncher submissions.
+**How to read the comparison.** Speedup is the listed y-cruncher time divided by the gpupi time. The [y-cruncher rankings](https://www.numberworld.org/y-cruncher/#FastestTimes) were checked on December 12, 2026. They cover different hardware and software versions. These ratios compare published times with our measurements and are not official y-cruncher submissions.
 
 **Test setup.** The server had two Xeon Platinum 8558P CPUs, 1.8 TiB of RAM, CUDA 13.2.86 and driver 580.159.04. We timed each configuration once. Through 5B we tested one, two, four and eight GPUs and show the fastest run. From 10B through 100B we used all eight GPUs. The GPU counts in those four rows describe the tested setup.
 
 **Timing and verification.** Times include decimal conversion and exclude CUDA startup, verification and file output. Multi-GPU times include host memory reservation and the final transfer to host RAM. Single-GPU times end before that transfer. We checked every fractional digit using SHA-256. Sizes below 1B matched prefixes of the verified 1B output.
 
-[Raw timings, settings and hashes](benchmark_mgpu_results.json) · [Memory usage and tuning](MULTI_GPU.md#measurements) · [Earlier single-GPU results](benchmark_results.json)
+[Raw timings, settings and hashes](benchmark_mgpu_results.json) · [Memory usage and tuning](MULTI_GPU.md#measurements) · [Single-GPU history](benchmark_results.json) · [Earlier PRO 6000 results](benchmark_results_legacy.json)
 
 ## Build and run
 
